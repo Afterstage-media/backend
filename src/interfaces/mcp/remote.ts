@@ -604,14 +604,18 @@ export const createRemoteMcpServer = (
           buildRun: z.string(),
         }),
         frontend: z.object({
-          status: z.enum(["observed", "unknown", "invalid", "unavailable"]),
-          reason: z.string(),
+          status: z.enum(["observed", "unknown", "unavailable", "invalid"]),
           source: z.string(),
           version: z.string(),
           commit: z.string(),
           buildRun: z.string(),
         }),
-        ci: z.object({ status: z.enum(["unknown"]), source: z.string(), buildRun: z.string() }),
+        ci: z.object({
+          status: z.enum(["observed", "unknown"]),
+          source: z.string(),
+          backendBuildRun: z.string(),
+          frontendBuildRun: z.string(),
+        }),
         configuration: z.object({ status: z.enum(["unknown"]), source: z.string(), note: z.string() }),
       }),
       annotations: { readOnlyHint: true },
@@ -619,81 +623,84 @@ export const createRemoteMcpServer = (
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
-      const nonEmpty = (value: unknown) =>
-        typeof value === "string" && /^[A-Za-z0-9._:-]{1,120}$/.test(value) ? value : "unknown";
-      const version = nonEmpty(process.env.AFTERSTAGE_RELEASE_VERSION);
-      const commit = nonEmpty(process.env.AFTERSTAGE_RELEASE_SHA);
-      const buildRun = nonEmpty(process.env.AFTERSTAGE_BUILD_RUN);
+      const identity = (value: unknown, pattern: RegExp) =>
+        typeof value === "string" && pattern.test(value) ? value : "unknown";
+      const versionPattern = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]{1,70})?$/;
+      const shaPattern = /^[a-fA-F0-9]{7,64}$/;
+      const runPattern = /^\d+(?:\.\d+)?$/;
+      const version = identity(process.env.AFTERSTAGE_RELEASE_VERSION, versionPattern);
+      const commit = identity(process.env.AFTERSTAGE_RELEASE_SHA, shaPattern);
+      const buildRun = identity(process.env.AFTERSTAGE_BUILD_RUN, runPattern);
       const backendObserved = version !== "unknown" || commit !== "unknown" || buildRun !== "unknown";
       const source =
         "backend process environment baked into the running container; metadata not configured means unknown";
       const frontendSource =
         "https://afterstage.ar/version.json (fixed first-party origin; metadata served by active frontend)";
       let frontend: {
-        status: "observed" | "unknown" | "invalid" | "unavailable";
-        reason: string;
+        status: "observed" | "unknown" | "unavailable" | "invalid";
         source: string;
         version: string;
         commit: string;
         buildRun: string;
-      } = {
-        status: "unknown",
-        reason: "release_metadata_missing_or_legacy",
-        source: frontendSource,
-        version: "unknown",
-        commit: "unknown",
-        buildRun: "unknown",
-      };
+      } = { status: "unknown", source: frontendSource, version: "unknown", commit: "unknown", buildRun: "unknown" };
       try {
         const response = await fetch("https://afterstage.ar/version.json", {
           headers: { Accept: "application/json" },
           signal: AbortSignal.timeout(2500),
           cache: "no-store",
+          redirect: "error",
         });
         if (!response.ok) {
           frontend.status = "unavailable";
-          frontend.reason = response.status === 404 ? "release_file_missing" : `frontend_http_${response.status}`;
         } else {
-          let raw: unknown;
-          try {
-            raw = await response.json();
-          } catch {
-            frontend.status = "invalid";
-            frontend.reason = "release_file_is_not_valid_json";
-            raw = undefined;
+          const reader = response.body?.getReader();
+          let rawText = "";
+          let byteCount = 0;
+          const decoder = new TextDecoder();
+          if (reader) {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              byteCount += value.byteLength;
+              if (byteCount > 4096) {
+                frontend.status = "invalid";
+                await reader.cancel().catch(() => undefined);
+                break;
+              }
+              rawText += decoder.decode(value, { stream: true });
+            }
+            rawText += decoder.decode();
           }
           if (frontend.status !== "invalid") {
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              frontend.status = "invalid";
-              frontend.reason = "release_file_must_be_a_json_object";
-            } else {
+            try {
+              const raw: unknown = JSON.parse(rawText);
+              if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid release metadata");
               const metadata = raw as Record<string, unknown>;
-              frontend.version = nonEmpty(metadata.version);
-              frontend.commit = nonEmpty(metadata.commit);
-              frontend.buildRun = nonEmpty(metadata.buildRun);
-              const hasIdentity = frontend.version !== "unknown" && frontend.commit !== "unknown";
-              if (hasIdentity && frontend.buildRun !== "unknown") {
+              frontend.version = identity(metadata.version, versionPattern);
+              frontend.commit = identity(metadata.commit, shaPattern);
+              frontend.buildRun = identity(metadata.buildRun, runPattern);
+              if ([frontend.version, frontend.commit, frontend.buildRun].some((field) => field !== "unknown"))
                 frontend.status = "observed";
-                frontend.reason = "runtime_release_metadata_served";
-              } else {
-                frontend.status = "unknown";
-                frontend.reason = "release_metadata_missing_or_legacy";
-              }
+              else if (["version", "commit", "buildRun"].some((field) => field in metadata))
+                frontend.status = "invalid";
+            } catch {
+              frontend.status = "invalid";
             }
           }
         }
       } catch {
         frontend.status = "unavailable";
-        frontend.reason = "frontend_runtime_metadata_unreachable";
       }
       return textResult({
         checkedAt: new Date().toISOString(),
         backend: { status: backendObserved ? "observed" : "unknown", source, version, commit, buildRun },
         frontend,
         ci: {
-          status: "unknown",
-          source: "No live CI-run status endpoint is configured; a source commit does not prove a successful/current run.",
-          buildRun: "unknown",
+          status: buildRun !== "unknown" || frontend.buildRun !== "unknown" ? "observed" : "unknown",
+          source:
+            "Build run identifiers embedded in the running artifacts; not the latest CI run or its current status.",
+          backendBuildRun: buildRun,
+          frontendBuildRun: frontend.buildRun,
         },
         configuration: {
           status: "unknown",

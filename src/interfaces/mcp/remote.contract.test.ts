@@ -207,6 +207,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "actualizar_contacto",
         "obtener_estadisticas",
         "obtener_nota",
+        "obtener_versiones_deployadas",
         "obtener_voz_notero",
         "actualizar_voz_notero",
         "quitar_colaborador_confiable_instagram",
@@ -770,6 +771,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "listar_blacklist_correo",
         "modificar_nota",
         "obtener_nota",
+        "obtener_versiones_deployadas",
         "obtener_voz_notero",
         "actualizar_voz_notero",
         "revisar_derechos_foto_instagram",
@@ -777,6 +779,52 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
     );
     const forbidden = await client.callTool({ name: "crear_evento", arguments: { name: "No debe existir" } });
     assert.equal(forbidden.isError, true);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("informa el build de cada componente desde el artefacto sin inferirlo desde Git", async (context) => {
+  const sha = "a".repeat(40);
+  context.mock.method(globalThis, "fetch", async (input: string | URL, options: RequestInit) => {
+    assert.equal(String(input), "https://afterstage.ar/version.json");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ version: "2.1.0", commit: sha, buildRun: "420.1" });
+  });
+  const values = { AFTERSTAGE_RELEASE_VERSION: "3.1.0", AFTERSTAGE_RELEASE_SHA: sha, AFTERSTAGE_BUILD_RUN: "421.1" };
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  context.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const server = createRemoteMcpServer(new ContentManager(), new PressManager(), new DirectoryManager(), ["editor"]);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) => send(message, { ...options, authInfo: authInfo(["editor"]) });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "version-contract-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({ name: "obtener_versiones_deployadas", arguments: {} });
+    assert.equal(result.isError, undefined);
+    const data = result.structuredContent as {
+      backend: { status: string; version: string; commit: string };
+      frontend: { status: string; version: string; commit: string };
+      ci: { status: string; backendBuildRun: string; frontendBuildRun: string };
+      configuration: { status: string };
+    };
+    assert.equal(data.backend.status, "observed");
+    assert.equal(data.backend.version, "3.1.0");
+    assert.equal(data.frontend.status, "observed");
+    assert.equal(data.frontend.commit, sha);
+    assert.equal(data.ci.backendBuildRun, "421.1");
+    assert.equal(data.ci.frontendBuildRun, "420.1");
+    assert.equal(data.configuration.status, "unknown");
   } finally {
     await client.close();
     await server.close();
