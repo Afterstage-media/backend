@@ -21,4 +21,6 @@ export type BugReport = BugReportInput & {
 export interface BugReportStore {
   create(report: BugReport): Promise<void>;
   listForReporter(reporterId: string, status?: "OPEN" | "RESOLVED" | "ALL", limit?: number): Promise<BugReport[]>;
+  listAll(status?: "OPEN" | "RESOLVED" | "ALL", limit?: number): Promise<BugReport[]>;
+  resolve(reportId: string): Promise<BugReport | undefined>;
 }
