@@ -364,13 +364,14 @@ test("el paquete usa los IDs seleccionados aunque otra búsqueda cambie el tema"
   assert.equal(generate.mock.callCount(), 1);
 });
 
-test("la pauta semanal propone borradores los lunes, miércoles y viernes en Buenos Aires", () => {
+test("la pauta editorial propone borradores todos los días según la fecha de Buenos Aires", () => {
   const cases = [
     ["2026-12-07T12:00:00.000Z", true],
     ["2026-12-09T12:00:00.000Z", true],
     ["2026-12-11T12:00:00.000Z", true],
-    ["2026-12-10T12:00:00.000Z", false],
-    ["2026-12-13T12:00:00.000Z", false],
+    ["2026-12-10T12:00:00.000Z", true],
+    ["2026-12-13T12:00:00.000Z", true],
+    ["2026-12-12T12:00:00.000Z", true],
   ] as const;
   for (const [date, scheduled] of cases) {
     assert.equal(argentinaEditorialDate(new Date(date)).scheduled, scheduled, date);

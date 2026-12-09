@@ -68,7 +68,7 @@ export const argentinaEditorialDate = (now: Date) => {
     day: "2-digit",
   }).format(now);
   const weekday = new Date(now.toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" })).getDay();
-  return { date, weekday, scheduled: [1, 3, 5].includes(weekday) };
+  return { date, weekday, scheduled: true };
 };
 
 const privateIpv4 = (ip: string) => {
@@ -331,7 +331,7 @@ export class AiNewsManager {
     recentEditorialContent: () => Promise<EditorialHistory> = async () => [],
   ) {
     const schedule = argentinaEditorialDate(now);
-    // Generate one reviewed feed post on each of these three weekdays.
+    // Generate at most one reviewed feed post per Buenos Aires calendar day.
     if (!schedule.scheduled) return { ran: false, reason: "not-scheduled-day", week: schedule.date, drafts: [] };
     if (
       !this.store.beginWeeklyRun ||
