@@ -404,6 +404,7 @@ const readMailRoles = ["admin", "editor"] as const;
 const writeMailRoles = ["admin", "editor"] as const;
 const replyMailRoles = ["admin", "editor", "press", "community"] as const;
 const toolScopes: Record<string, readonly McpScope[]> = {
+  obtener_versiones_deployadas: ["notes:read"],
   get_profile: ["notes:read"],
   obtener_nota: ["notes:read"],
   listar_notas: ["notes:read"],
@@ -585,6 +586,130 @@ export const createRemoteMcpServer = (
     };
     return server.registerTool(name, config, tracedCallback as ToolCallback<InputArgs>);
   };
+
+  registerTool(
+    "obtener_versiones_deployadas",
+    {
+      title: "Consultar versiones desplegadas",
+      description:
+        "Consulta identidades de release observables del backend que atiende este MCP y del frontend servido en el origen fijo de Afterstage. No infiere ejecución a partir de tags GitOps; devuelve unknown si falta evidencia runtime.",
+      inputSchema: {},
+      outputSchema: z.object({
+        checkedAt: z.string().datetime(),
+        backend: z.object({
+          status: z.enum(["observed", "unknown"]),
+          source: z.string(),
+          version: z.string(),
+          commit: z.string(),
+          buildRun: z.string(),
+        }),
+        frontend: z.object({
+          status: z.enum(["observed", "unknown", "unavailable", "invalid"]),
+          source: z.string(),
+          version: z.string(),
+          commit: z.string(),
+          buildRun: z.string(),
+        }),
+        ci: z.object({
+          status: z.enum(["observed", "unknown"]),
+          source: z.string(),
+          backendBuildRun: z.string(),
+          frontendBuildRun: z.string(),
+        }),
+        configuration: z.object({ status: z.enum(["unknown"]), source: z.string(), note: z.string() }),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+    },
+    async (_input, extra) => {
+      authFromExtra(extra, "notes:read", readNotesRoles);
+      const identity = (value: unknown, pattern: RegExp) =>
+        typeof value === "string" && pattern.test(value) ? value : "unknown";
+      const versionPattern = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]{1,70})?$/;
+      const shaPattern = /^[a-fA-F0-9]{7,64}$/;
+      const runPattern = /^\d+(?:\.\d+)?$/;
+      const version = identity(process.env.AFTERSTAGE_RELEASE_VERSION, versionPattern);
+      const commit = identity(process.env.AFTERSTAGE_RELEASE_SHA, shaPattern);
+      const buildRun = identity(process.env.AFTERSTAGE_BUILD_RUN, runPattern);
+      const backendObserved = version !== "unknown" || commit !== "unknown" || buildRun !== "unknown";
+      const source =
+        "backend process environment baked into the running container; metadata not configured means unknown";
+      const frontendSource =
+        "https://afterstage.ar/version.json (fixed first-party origin; metadata served by active frontend)";
+      let frontend: {
+        status: "observed" | "unknown" | "unavailable" | "invalid";
+        source: string;
+        version: string;
+        commit: string;
+        buildRun: string;
+      } = { status: "unknown", source: frontendSource, version: "unknown", commit: "unknown", buildRun: "unknown" };
+      try {
+        const response = await fetch("https://afterstage.ar/version.json", {
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(2500),
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (!response.ok) {
+          frontend.status = "unavailable";
+        } else {
+          const reader = response.body?.getReader();
+          let rawText = "";
+          let byteCount = 0;
+          const decoder = new TextDecoder();
+          if (reader) {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              byteCount += value.byteLength;
+              if (byteCount > 4096) {
+                frontend.status = "invalid";
+                await reader.cancel().catch(() => undefined);
+                break;
+              }
+              rawText += decoder.decode(value, { stream: true });
+            }
+            rawText += decoder.decode();
+          }
+          if (frontend.status !== "invalid") {
+            try {
+              const raw: unknown = JSON.parse(rawText);
+              if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid release metadata");
+              const metadata = raw as Record<string, unknown>;
+              frontend.version = identity(metadata.version, versionPattern);
+              frontend.commit = identity(metadata.commit, shaPattern);
+              frontend.buildRun = identity(metadata.buildRun, runPattern);
+              if ([frontend.version, frontend.commit, frontend.buildRun].some((field) => field !== "unknown"))
+                frontend.status = "observed";
+              else if (["version", "commit", "buildRun"].some((field) => field in metadata))
+                frontend.status = "invalid";
+            } catch {
+              frontend.status = "invalid";
+            }
+          }
+        }
+      } catch {
+        frontend.status = "unavailable";
+      }
+      return textResult({
+        checkedAt: new Date().toISOString(),
+        backend: { status: backendObserved ? "observed" : "unknown", source, version, commit, buildRun },
+        frontend,
+        ci: {
+          status: buildRun !== "unknown" || frontend.buildRun !== "unknown" ? "observed" : "unknown",
+          source:
+            "Build run identifiers embedded in the running artifacts; not the latest CI run or its current status.",
+          backendBuildRun: buildRun,
+          frontendBuildRun: frontend.buildRun,
+        },
+        configuration: {
+          status: "unknown",
+          source: "Kubernetes ConfigMap/Secret revisions are not exposed by the running process and are not queried.",
+          note: "Secret values, hashes, and revisions are intentionally not read or returned.",
+        },
+      });
+    },
+  );
 
   registerTool(
     "get_profile",

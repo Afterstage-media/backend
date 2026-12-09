@@ -10,7 +10,13 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS runtime
-ENV NODE_ENV=production PORT=8787 DATA_DIR=/app/data UPLOAD_DIR=/app/uploads MEDIA_ROOT=/app/media
+ARG AFTERSTAGE_RELEASE_VERSION=unknown
+ARG AFTERSTAGE_RELEASE_SHA=unknown
+ARG AFTERSTAGE_BUILD_RUN=unknown
+ENV NODE_ENV=production PORT=8787 DATA_DIR=/app/data UPLOAD_DIR=/app/uploads MEDIA_ROOT=/app/media \
+    AFTERSTAGE_RELEASE_VERSION=$AFTERSTAGE_RELEASE_VERSION \
+    AFTERSTAGE_RELEASE_SHA=$AFTERSTAGE_RELEASE_SHA \
+    AFTERSTAGE_BUILD_RUN=$AFTERSTAGE_BUILD_RUN
 WORKDIR /app
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
