@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { createHash, createHmac } from "node:crypto";
 import path from "node:path";
 import { AiWriter, type GenerationKind } from "../infrastructure/integrations/ai.js";
@@ -85,13 +86,16 @@ export class ContentManager {
   private async persistCarouselImages(
     contentId: string,
     images: Awaited<ReturnType<InstagramCarouselRenderer["render"]>>,
+    format: "png" | "jpeg" = "png",
   ) {
+    const imageMimeType: "image/png" | "image/jpeg" = format === "jpeg" ? "image/jpeg" : "image/png";
+    const extension = format === "jpeg" ? "jpg" : "png";
     if (this.mediaStorage?.configured) {
       const grants = await this.mediaStorage.createUploadGrants(
         contentId,
         images.map((image, index) => ({
-          name: `afterstage-carrusel-${index + 1}.png`,
-          contentType: "image/png",
+          name: `afterstage-carrusel-${index + 1}.${extension}`,
+          contentType: imageMimeType,
           size: image.buffer.length,
         })),
       );
@@ -100,7 +104,7 @@ export class ContentManager {
         for (const [index, grant] of grants.entries()) {
           const uploaded = await fetch(grant.uploadUrl, {
             method: "PUT",
-            headers: { "Content-Type": "image/png" },
+            headers: { "Content-Type": imageMimeType },
             body: new Uint8Array(images[index]!.buffer),
             signal: AbortSignal.timeout(20_000),
           });
@@ -122,8 +126,8 @@ export class ContentManager {
     return this.media.createImages(
       images.map((image, index) => ({
         base64: image.buffer.toString("base64"),
-        mimeType: "image/png" as const,
-        filename: `afterstage-carrusel-${index + 1}.png`,
+        mimeType: imageMimeType,
+        filename: `afterstage-carrusel-${index + 1}.${extension}`,
         altText: image.altText,
         credit: image.credit,
       })),
@@ -251,12 +255,98 @@ export class ContentManager {
     return this.store.create(parsed);
   }
 
+  async prepareEditorialStoryDraft(
+    template: SocialTemplate,
+    input: {
+      title: string;
+      summary: string;
+      headline: string;
+      body: string;
+      instagramCopy: string;
+      source: string;
+      sourceLabel: string;
+      tags: string[];
+      idempotencyKey: string;
+    },
+  ): Promise<ContentItem> {
+    if (template.status !== "published" || template.outputType !== "story" || !template.channels.includes("instagram"))
+      throw new Error("La historia editorial necesita una plantilla publicada para Instagram");
+    if (template.slides.length !== 1) throw new Error("La plantilla de historia editorial debe tener una sola lámina");
+    const slide = template.slides[0]!;
+    const values: Record<string, string> = {
+      headline: input.headline,
+      body: input.body,
+      source: input.sourceLabel,
+    };
+    const data: Record<string, string> = {};
+    for (const field of template.fields) {
+      const value = values[field.key]?.trim() ?? "";
+      if (field.required && !value) throw new Error(`Completá el campo «${field.label}» de la plantilla`);
+      if (value.length > field.maxLength) throw new Error(`El campo «${field.label}» supera ${field.maxLength} caracteres`);
+      data[field.key] = value;
+    }
+    if (!data[slide.titleField] || (slide.bodyField && !data[slide.bodyField]))
+      throw new Error("La plantilla de historia no tiene campos compatibles con la noticia");
+    const existing = await this.store.findByIdempotencyKey(input.idempotencyKey);
+    const payloadMatches =
+      existing?.title === input.title &&
+      existing.summary === input.summary &&
+      existing.instagramCopy === input.instagramCopy &&
+      existing.source === input.source &&
+      existing.socialTemplateId === template.id &&
+      JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(data);
+    if (existing && !payloadMatches) throw new ContentIdempotentOperationError("conflict");
+    if (existing?.assets.length) return existing;
+    const draft =
+      existing ??
+      (await this.store.create(
+        contentInputSchema.parse({
+          type: "story",
+          title: input.title,
+          summary: input.summary,
+          body: input.body,
+          status: "draft",
+          channels: ["instagram"],
+          assets: [],
+          instagramCopy: input.instagramCopy,
+          tags: input.tags,
+          source: input.source,
+          notes: "Borrador diario generado con Gemini. Requiere revisión editorial; no está publicado ni programado.",
+          author: "Afterstage",
+          idempotencyKey: input.idempotencyKey,
+          socialTemplateId: template.id,
+          socialTemplateVersion: template.templateVersion,
+          socialTemplateData: data,
+        }),
+      ));
+    if (draft.status !== "draft" || draft.assets.length) return draft;
+    const rendered = await this.templateRenderer.render(template, draft, data);
+    const jpegRendered = await Promise.all(
+      rendered.map(async (image) => ({
+        ...image,
+        buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
+      })),
+    );
+    const assets = await this.persistCarouselImages(draft.id, jpegRendered, "jpeg");
+    const updated = await this.store.update(draft.id, {
+      assets: assets.map((asset) => ({ ...asset, altText: `[Plantilla:${template.slug}] ${asset.altText}` })),
+      socialTemplateId: template.id,
+      socialTemplateVersion: template.templateVersion,
+      socialTemplateData: data,
+      socialRenderedAt: new Date().toISOString(),
+    });
+    if (!updated) throw new Error("No se pudo guardar la historia editorial");
+    if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, updated.assets);
+    return updated;
+  }
+
   async prepareEditorialGraphic(
     template: SocialTemplate,
     copy: Pick<ContentInput, "title" | "slug" | "summary" | "instagramCopy" | "source" | "notes" | "tags"> & {
       idempotencyKey: string;
     },
     slides: readonly { eyebrow: string; title: string; body: string }[],
+    format: "png" | "jpeg" = "png",
   ): Promise<ContentItem> {
     if (template.status !== "published" || !template.channels.includes("instagram"))
       throw new Error("El formato editorial no está habilitado para Instagram");
@@ -311,7 +401,16 @@ export class ContentManager {
       draft,
       data,
     );
-    const assets = await this.persistCarouselImages(draft.id, graphics);
+    const rendered =
+      format === "jpeg"
+        ? await Promise.all(
+            graphics.map(async (image) => ({
+              ...image,
+              buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
+            })),
+          )
+        : graphics;
+    const assets = await this.persistCarouselImages(draft.id, rendered, format);
     const updated = await this.store.update(draft.id, {
       assets,
       visualSource: "brand_graphic",

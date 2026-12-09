@@ -617,9 +617,9 @@ export const createRemoteMcpServer = (
   registerTool(
     "estado_automatizacion_novedades",
     {
-      title: "Ver el estado de borradores semanales automáticos",
+      title: "Ver la pauta y el estado de los borradores automáticos",
       description:
-        "Muestra el horario semanal y la última corrida de borradores. La automatización nunca publica en Instagram.",
+        "Muestra la pauta de borradores automáticos y la última corrida. Genera tres borradores de feed por semana y una historia diaria; nunca publica automáticamente.",
       inputSchema: {},
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
     },
@@ -628,11 +628,17 @@ export const createRemoteMcpServer = (
       if (!aiNews) aiNewsUnavailable();
       return textResult({
         enabled: true,
-        cadence: "weekly",
-        day: "Monday",
+        cadence: "3_feed_drafts_weekly_plus_1_story_daily",
+        day: "Monday, Wednesday, Friday",
         time: "09:00",
+        feedDraftsPerWeek: 3,
+        feedDays: ["Monday", "Wednesday", "Friday"],
+        feedTime: "09:00",
+        dailyStoryDrafts: 1,
+        storyTime: "09:30",
         timeZone: "America/Argentina/Buenos_Aires",
-        action: "create_drafts_only",
+        action: "create_review_drafts_only",
+        autoPublish: false,
         lastRun: await aiNews!.weeklyAutomationStatus(),
       });
     },

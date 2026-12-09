@@ -212,6 +212,21 @@ class MongoAiNewsStore implements AiNewsStore {
       notes: Array.isArray(latest.notes) ? (latest.notes as Array<{ id: string; title: string; index?: number }>) : [],
     };
   }
+  async weeklyRunHistory(weekStartKey: string) {
+    const weekEnd = new Date(weekStartKey + "T12:00:00Z");
+    weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
+    const weekEndKey = weekEnd.toISOString().slice(0, 10);
+    const runs = await this.automation
+      .find({ _id: { $gte: weekStartKey, $lt: weekEndKey } })
+      .sort({ _id: 1 })
+      .toArray();
+    return runs.map((run) => ({
+      date: String(run._id),
+      notes: Array.isArray(run.notes)
+        ? (run.notes as Array<{ id: string; title: string; index?: number; sourceUrls?: string[] }>)
+        : [],
+    }));
+  }
 }
 const timestamps = () => new Date().toISOString();
 const cleanPatch = (patch: Record<string, unknown>) =>

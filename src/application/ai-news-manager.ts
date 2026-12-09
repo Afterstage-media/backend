@@ -41,7 +41,21 @@ export interface AiNewsStore {
     completedAt: string | null;
     notes: Array<{ id: string; title: string; index?: number }>;
   } | null>;
+  weeklyRunHistory?(weekStartKey: string): Promise<
+    Array<{ date: string; notes: Array<{ id: string; title: string; index?: number; sourceUrls?: string[] }> }>
+  >;
 }
+
+export const argentinaEditorialDate = (now: Date) => {
+  const date = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const weekday = new Date(now.toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" })).getDay();
+  return { date, weekday, scheduled: [1, 3, 5].includes(weekday) };
+};
 
 const privateIpv4 = (ip: string) => {
   const octets = ip.split(".").map(Number);
@@ -198,55 +212,51 @@ export class AiNewsManager {
       instagramCopy: string;
       tags: string[];
       source: string;
+      sourceLabel: string;
       idempotencyKey: string;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
+    now = new Date(),
   ) {
+    const schedule = argentinaEditorialDate(now);
+    // Generate one reviewed feed post on each of these three weekdays.
+    if (!schedule.scheduled)
+      return { ran: false, reason: "not-scheduled-day", week: schedule.date, drafts: [] };
     if (
       !this.store.beginWeeklyRun ||
       !this.store.saveWeeklyRunProgress ||
       !this.store.completeWeeklyRun ||
-      !this.store.failWeeklyRun
+      !this.store.failWeeklyRun ||
+      !this.store.weeklyRunHistory
     )
-      throw new Error("La automatización semanal no tiene almacenamiento persistente");
+      throw new Error("La automatización semanal no tiene almacenamiento persistente completo");
     if (!process.env.GEMINI_API_KEY) throw new Error("Gemini no está configurado");
-    const now = new Date();
-    const weekKey = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Argentina/Buenos_Aires",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(now);
-    const weekday = new Date(now.toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" })).getDay();
-    if (weekday !== 1) return { ran: false, reason: "not-monday", week: weekKey, drafts: [] };
-    const claim = await this.store.beginWeeklyRun(weekKey);
-    if (!claim.claimed) return { ran: false, reason: "already-claimed", week: weekKey, drafts: claim.existing };
+    const dateKey = schedule.date;
+    const localWeekday = schedule.weekday;
+    const weekStart = new Date(dateKey + "T12:00:00Z");
+    weekStart.setUTCDate(weekStart.getUTCDate() - ((localWeekday + 6) % 7));
+    const weekStartKey = weekStart.toISOString().slice(0, 10);
+    const claim = await this.store.beginWeeklyRun(dateKey);
+    if (!claim.claimed) return { ran: false, reason: "already-claimed", week: dateKey, drafts: claim.existing };
     try {
-      const draftResults = new Map<number, { id: string; title: string }>();
-      for (const existing of claim.existing) draftResults.set(existing.index, existing);
-      const previous = await this.store.weeklyRunStatus?.();
-      const query = "música Argentina (rock OR metal OR punk OR indie)";
-      const digest = await this.discoverWeekly(query, 7, 2, correlationId);
-      for (const [index, story] of digest.stories.slice(0, 2).entries()) {
-        const existing =
-          draftResults.get(index) ??
-          (previous?.week === weekKey
-            ? previous.notes.find((note) => (note as { index?: number }).index === index)
-            : undefined);
-        if (existing) {
-          draftResults.set(index, { id: existing.id, title: existing.title });
-          continue;
-        }
+      const history = (await this.store.weeklyRunHistory?.(weekStartKey)) ?? [];
+      const priorNotes = history.flatMap((run) => run.notes);
+      const priorUrls = new Set(priorNotes.flatMap((note) => note.sourceUrls ?? []));
+      const query = "música Argentina noticias";
+      const digest = await this.discoverWeekly(query, 7, 5, correlationId);
+      const story = digest.stories.find((candidate) => candidate.items.some((item) => !priorUrls.has(item.url)));
+      const drafts: Array<{ id: string; title: string }> = [];
+      let completedNotes: Array<{ id: string; title: string; index: number; sourceUrls?: string[] }> = [];
+      if (story) {
+        const freshItems = story.items.filter((item) => !priorUrls.has(item.url));
         const copy = await this.createPackageFromItems(
           query,
-          story.itemIds,
-          "Automatización semanal. Prepará un borrador verificable con fuentes; excluí todo hecho ambiguo o repetido. No inventes datos.",
+          freshItems.map((item) => item.id),
+          "Prepará un único post para revisión en Instagram. El titular debe medir 100 caracteres o menos y el resumen, 130 o menos para que entre la fuente en la placa. Basate solo en estas fuentes. Si el material no alcanza para una nota precisa, no inventes ni completes huecos; mantené el borrador breve.",
         );
-        const sources = story.items
-          .map((item) => `${item.sourceName}: ${item.url}`)
-          .join("; ")
-          .slice(0, 500);
-        const draft = await createDraft({
+        const sourceLabel = freshItems.map((item) => item.sourceName).filter(Boolean).join(", ").slice(0, 120);
+        const sources = freshItems.map((item) => `${item.sourceName}: ${item.url}`).join("; ").slice(0, 500);
+        const note = await createDraft({
           title: copy.articleTitle,
           summary: copy.articleSummary,
           body: copy.articleBody,
@@ -255,22 +265,95 @@ export class AiNewsManager {
             .join("\n\n"),
           tags: ["música", "automatización semanal"],
           source: sources,
-          idempotencyKey: `${weekKey}-${index + 1}`,
+          sourceLabel,
+          idempotencyKey: `weekly-news:${dateKey}`,
         });
-        draftResults.set(index, draft);
-        await this.store.saveWeeklyRunProgress!(
-          weekKey,
-          [...draftResults].map(([draftIndex, note]) => ({ ...note, index: draftIndex })),
-        );
+        drafts.push(note);
+        completedNotes = [{ ...note, index: 0, sourceUrls: freshItems.map((item) => item.url) }];
+        await this.store.saveWeeklyRunProgress!(dateKey, completedNotes);
       }
-      const drafts = [...draftResults.values()];
       await this.store.completeWeeklyRun!(
-        weekKey,
-        [...draftResults].map(([index, note]) => ({ ...note, index })),
+        dateKey,
+        completedNotes,
       );
-      return { ran: true, week: weekKey, drafts };
+      return { ran: true, week: dateKey, drafts, ...(story ? {} : { reason: "no-fresh-story" }) };
     } catch (error) {
-      await this.store.failWeeklyRun!(weekKey, error instanceof Error ? error.name : "UnknownError");
+      await this.store.failWeeklyRun!(dateKey, error instanceof Error ? error.name : "UnknownError");
+      throw error;
+    }
+  }
+  async runDailyStoryDraft(
+    createDraft: (input: {
+      title: string;
+      summary: string;
+      headline: string;
+      body: string;
+      instagramCopy: string;
+      tags: string[];
+      source: string;
+      sourceLabel: string;
+      idempotencyKey: string;
+    }) => Promise<{ id: string; title: string }>,
+    correlationId = "",
+    now = new Date(),
+  ) {
+    if (
+      !this.store.beginWeeklyRun ||
+      !this.store.saveWeeklyRunProgress ||
+      !this.store.completeWeeklyRun ||
+      !this.store.failWeeklyRun ||
+      !this.store.weeklyRunHistory
+    )
+      throw new Error("La automatización de historias no tiene almacenamiento persistente completo");
+    if (!process.env.GEMINI_API_KEY) throw new Error("Gemini no está configurado");
+    const dateKey = argentinaEditorialDate(now).date;
+    const runKey = `${dateKey}:story`;
+    const weekday = argentinaEditorialDate(now).weekday;
+    const weekStart = new Date(dateKey + "T12:00:00Z");
+    weekStart.setUTCDate(weekStart.getUTCDate() - ((weekday + 6) % 7));
+    const weekStartKey = weekStart.toISOString().slice(0, 10);
+    const claim = await this.store.beginWeeklyRun(runKey);
+    if (!claim.claimed) return { ran: false, reason: "already-claimed", day: dateKey, drafts: claim.existing };
+    try {
+      const history = await this.store.weeklyRunHistory(weekStartKey);
+      const priorUrls = new Set(history.flatMap((run) => run.notes.flatMap((note) => note.sourceUrls ?? [])));
+      const query = "música Argentina noticias";
+      const digest = await this.discoverWeekly(query, 7, 5, correlationId);
+      const story = digest.stories.find((candidate) => candidate.items.some((item) => !priorUrls.has(item.url)));
+      const drafts: Array<{ id: string; title: string }> = [];
+      let completedNotes: Array<{ id: string; title: string; index: number; sourceUrls?: string[] }> = [];
+      if (story) {
+        const freshItems = story.items.filter((item) => !priorUrls.has(item.url));
+        const copy = await this.createPackageFromItems(
+          query,
+          freshItems.map((item) => item.id),
+          "Prepará un solo borrador de historia de Instagram. El titular debe medir menos de 100 caracteres y el contexto menos de 145 para que entre una atribución visible a la fuente. Una idea por historia, lenguaje periodístico rioplatense y sin gancho genérico. Usá solo la noticia seleccionada; no inventes datos ni uses fotos ajenas.",
+        );
+        const sourceLabel = freshItems.map((item) => item.sourceName).filter(Boolean).join(", ").slice(0, 150);
+        const storyText = copy.stories[0]?.trim() ?? "";
+        const body = storyText ? `${storyText} · Fuente: ${sourceLabel}` : "";
+        if (body && body.length <= 180 && copy.articleTitle.length <= 100) {
+          const source = freshItems.map((item) => `${item.sourceName}: ${item.url}`).join("; ").slice(0, 500);
+          const note = await createDraft({
+            title: copy.articleTitle,
+            summary: copy.articleSummary,
+            headline: copy.articleTitle,
+            body,
+            instagramCopy: copy.instagramPost,
+            tags: ["música", "historia diaria"],
+            source,
+            sourceLabel,
+            idempotencyKey: `daily-news-story:${dateKey}`,
+          });
+          drafts.push(note);
+          completedNotes = [{ ...note, index: 0, sourceUrls: freshItems.map((item) => item.url) }];
+          await this.store.saveWeeklyRunProgress!(runKey, completedNotes);
+        }
+      }
+      await this.store.completeWeeklyRun!(runKey, completedNotes);
+      return { ran: true, day: dateKey, drafts, ...(drafts.length ? {} : { reason: story ? "gemini-story-outside-template-limits" : "no-fresh-story" }) };
+    } catch (error) {
+      await this.store.failWeeklyRun!(runKey, error instanceof Error ? error.name : "UnknownError");
       throw error;
     }
   }

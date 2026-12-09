@@ -49,6 +49,7 @@ app.listen(port, () => log("info", "server_started", { port }));
 
 const interval = Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000);
 let weeklyNewsCheckDate = "";
+let dailyNewsStoryCheckDate = "";
 let editorialDay = "";
 let metricsHour = "";
 const timer = setInterval(
@@ -64,26 +65,71 @@ const timer = setInterval(
       }).format(new Date());
       if (
         aiNews &&
-        argentinaNow.getDay() === 1 &&
+        socialTemplates &&
+        [1, 3, 5].includes(argentinaNow.getDay()) &&
         argentinaNow.getHours() === 9 &&
         argentinaNow.getMinutes() < 5 &&
         weeklyNewsCheckDate !== dateKey
       ) {
         weeklyNewsCheckDate = dateKey;
-        const result = await aiNews.runWeeklyDrafts(async (input) => {
-          const note = await manager.createNoteWithAi(
-            { ...input, channels: ["website", "instagram"], images: [] },
-            `weekly-news:${dateKey}`,
-          );
-          return { id: note.id, title: note.title };
-        }, "weekly-news-scheduler");
-        if (result.ran)
-          log("info", "ai_news_weekly_drafts_created", {
-            correlationId: "weekly-news-scheduler",
-            week: result.week,
-            count: result.drafts.length,
-            timeZone: "America/Argentina/Buenos_Aires",
-          });
+        const template = await socialTemplates.findBySlug("noticia-musical");
+        if (!template || template.outputType !== "post" || template.status !== "published") {
+          log("warn", "ai_news_feed_template_unavailable", { correlationId: `editorial-news:${dateKey}` });
+        } else {
+          const result = await aiNews.runWeeklyDrafts(async (input) => {
+            const body = `${input.summary} · Fuente: ${input.sourceLabel}`;
+            if (input.title.length > 100 || body.length > 180)
+              throw new Error("La novedad supera los límites legibles de la placa editorial");
+            const post = await manager.prepareEditorialGraphic(
+              template,
+              {
+                title: input.title,
+                summary: input.summary,
+                instagramCopy: input.instagramCopy,
+                tags: input.tags,
+                source: input.source,
+                notes: "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
+                idempotencyKey: input.idempotencyKey,
+              },
+              [{ eyebrow: "NOVEDAD MUSICAL", title: input.title, body }],
+              "jpeg",
+            );
+            return { id: post.id, title: post.title };
+          }, `editorial-news:${dateKey}`);
+          if (result.ran)
+            log("info", "ai_news_editorial_draft_created", {
+              correlationId: `editorial-news:${dateKey}`,
+              week: result.week,
+              count: result.drafts.length,
+              timeZone: "America/Argentina/Buenos_Aires",
+            });
+        }
+      }
+      if (
+        aiNews &&
+        socialTemplates &&
+        argentinaNow.getHours() === 9 &&
+        argentinaNow.getMinutes() >= 30 &&
+        argentinaNow.getMinutes() < 35 &&
+        dailyNewsStoryCheckDate !== dateKey
+      ) {
+        dailyNewsStoryCheckDate = dateKey;
+        const template = await socialTemplates.findBySlug("noticia-musical-historia");
+        if (!template || template.outputType !== "story" || template.status !== "published") {
+          log("warn", "ai_news_story_template_unavailable", { correlationId: `daily-news-story:${dateKey}` });
+        } else {
+          const result = await aiNews.runDailyStoryDraft(async (input) => {
+            const story = await manager.prepareEditorialStoryDraft(template, input);
+            return { id: story.id, title: story.title };
+          }, `daily-news-story:${dateKey}`);
+          if (result.ran)
+            log("info", "ai_news_daily_story_draft_created", {
+              correlationId: `daily-news-story:${dateKey}`,
+              day: result.day,
+              count: result.drafts.length,
+              timeZone: "America/Argentina/Buenos_Aires",
+            });
+        }
       }
       if (socialSeries && socialTemplates) {
         const scheduledStories = await scheduleDueRecurringStories(manager, socialSeries, socialTemplates);
