@@ -6,19 +6,27 @@ import { photoRightsSchema } from "../domain/content/types.js";
 import type { EditorialPressImage } from "../infrastructure/integrations/editorial-press-image.js";
 import type { ScrapedItem } from "../domain/ai-news/types.js";
 
-const policySchema = z.object({
-  sourceHosts: z.array(z.string().trim().min(1).max(255)).min(1).max(20),
-  imageHosts: z.array(z.string().trim().min(1).max(255)).min(1).max(20),
-  license: z.string().trim().min(1).max(80),
-  licenseVersion: z.string().trim().min(1).max(40),
-  licenseUrl: z.string().url().refine((value) => value.startsWith("https://")),
-  permissionType: z.enum(["license_terms", "written_permission", "owned_work", "collaborator_release"]),
-  termsUrl: z.string().url().refine((value) => value.startsWith("https://")),
-  allowedUses: z.array(z.enum(["instagram", "commercial", "adaptation", "platform_sublicense"])).min(1),
-}).refine((policy) => policy.allowedUses.includes("instagram"), {
-  message: "La política debe autorizar el uso en Instagram",
-  path: ["allowedUses"],
-});
+const policySchema = z
+  .object({
+    sourceHosts: z.array(z.string().trim().min(1).max(255)).min(1).max(20),
+    imageHosts: z.array(z.string().trim().min(1).max(255)).min(1).max(20),
+    license: z.string().trim().min(1).max(80),
+    licenseVersion: z.string().trim().min(1).max(40),
+    licenseUrl: z
+      .string()
+      .url()
+      .refine((value) => value.startsWith("https://")),
+    permissionType: z.enum(["license_terms", "written_permission", "owned_work", "collaborator_release"]),
+    termsUrl: z
+      .string()
+      .url()
+      .refine((value) => value.startsWith("https://")),
+    allowedUses: z.array(z.enum(["instagram", "commercial", "adaptation", "platform_sublicense"])).min(1),
+  })
+  .refine((policy) => policy.allowedUses.includes("instagram"), {
+    message: "La política debe autorizar el uso en Instagram",
+    path: ["allowedUses"],
+  });
 export type EditorialPressImagePolicy = z.infer<typeof policySchema>;
 
 export const editorialPressImagePolicies = (raw = process.env.EDITORIAL_PRESS_IMAGE_POLICIES_JSON ?? "") => {
@@ -54,7 +62,12 @@ export async function assertEditorialPublicUrl(value: string) {
     addresses.some(({ address }) =>
       isIP(address) === 4
         ? privateIpv4(address)
-        : address === "::" || address === "::1" || address.startsWith("::ffff:") || address.startsWith("fc") || address.startsWith("fd") || address.startsWith("fe80:"),
+        : address === "::" ||
+          address === "::1" ||
+          address.startsWith("::ffff:") ||
+          address.startsWith("fc") ||
+          address.startsWith("fd") ||
+          address.startsWith("fe80:"),
     )
   )
     throw new Error("La URL resuelve a una dirección no pública");
@@ -114,7 +127,9 @@ export async function findEditorialPressImage(
   for (const item of items) {
     try {
       const pageUrl = new URL(item.url);
-      const policy = policies.find((candidate) => parseDomainSet(candidate.sourceHosts).has(pageUrl.hostname.toLowerCase()));
+      const policy = policies.find((candidate) =>
+        parseDomainSet(candidate.sourceHosts).has(pageUrl.hostname.toLowerCase()),
+      );
       if (!policy) continue;
       await verifyPublicUrl(pageUrl.href);
       const page = await fetcher(pageUrl.href, {
@@ -134,17 +149,24 @@ export async function findEditorialPressImage(
       if (!parseDomainSet(policy.imageHosts).has(imageHost)) continue;
       await verifyPublicUrl(imageUrl);
       const image = await fetcher(imageUrl, {
-        headers: { "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)", Accept: "image/jpeg,image/png,image/webp" },
+        headers: {
+          "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)",
+          Accept: "image/jpeg,image/png,image/webp",
+        },
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
       const mime = (image.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const length = Number(image.headers.get("content-length") ?? 0);
-      if (!image.ok || !["image/jpeg", "image/png", "image/webp"].includes(mime) || length > 8 * 1024 * 1024)
-        continue;
+      if (!image.ok || !["image/jpeg", "image/png", "image/webp"].includes(mime) || length > 8 * 1024 * 1024) continue;
       const buffer = await readBounded(image, 8 * 1024 * 1024);
       const metadata = await sharp(buffer, { animated: false }).metadata();
-      if (!metadata.width || !metadata.height || Math.min(metadata.width, metadata.height) < 480 || (metadata.pages ?? 1) > 1)
+      if (
+        !metadata.width ||
+        !metadata.height ||
+        Math.min(metadata.width, metadata.height) < 480 ||
+        (metadata.pages ?? 1) > 1
+      )
         continue;
       const altText = metaContent(html, "og:image:alt") || `Imagen de prensa vinculada a: ${item.title}`;
       const photoRights = photoRightsSchema.parse({
