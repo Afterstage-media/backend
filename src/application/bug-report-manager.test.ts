@@ -13,6 +13,16 @@ class MemoryBugReportStore implements BugReportStore {
       .filter((report) => report.reporterId === reporterId && (status === "ALL" || report.status === status))
       .slice(0, limit);
   }
+  async listAll(status: "OPEN" | "RESOLVED" | "ALL" = "OPEN", limit = 20) {
+    return this.reports.filter((report) => status === "ALL" || report.status === status).slice(0, limit);
+  }
+  async resolve(reportId: string) {
+    const report = this.reports.find((item) => item.id === reportId && item.status === "OPEN");
+    if (!report) return undefined;
+    report.status = "RESOLVED";
+    report.resolvedAt = new Date().toISOString();
+    return report;
+  }
 }
 
 test("crea un reporte abierto y lista solo los reportes de la cuenta", async () => {
@@ -47,4 +57,23 @@ test("rechaza texto insuficiente y URLs con query o identificadores", async () =
 test("no lista sin identidad y limita el tamaño de la lista", async () => {
   const manager = new BugReportManager(new MemoryBugReportStore());
   await assert.rejects(() => manager.list(""));
+});
+
+test("admin triage lists reports across users and resolves an open report once", async () => {
+  const store = new MemoryBugReportStore();
+  const manager = new BugReportManager(store);
+  const first = await manager.create(
+    { title: "No guarda una nota", description: "Al guardar la nota aparece un error." },
+    "user-1",
+  );
+  await manager.create(
+    { title: "Falta exportar", description: "Necesito exportar la lista." },
+    "user-2",
+  );
+  assert.equal((await manager.listAll("OPEN")).length, 2);
+  const resolved = await manager.resolve(first.id);
+  assert.equal(resolved?.status, "RESOLVED");
+  assert.ok(resolved?.resolvedAt);
+  assert.equal(await manager.resolve(first.id), undefined);
+  assert.equal((await manager.listAll("OPEN")).length, 1);
 });
