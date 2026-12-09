@@ -80,7 +80,6 @@ const timer = setInterval(
       if (
         aiNews &&
         socialTemplates &&
-        [1, 3, 5].includes(argentinaNow.getDay()) &&
         argentinaNow.getHours() === 9 &&
         argentinaNow.getMinutes() < 5 &&
         weeklyNewsCheckDate !== dateKey
@@ -153,7 +152,7 @@ const timer = setInterval(
           if (result.ran)
             log("info", "ai_news_editorial_draft_created", {
               correlationId: `editorial-news:${dateKey}`,
-              week: result.week,
+              date: result.week,
               count: result.drafts.length,
               imageStatus,
               timeZone: "America/Argentina/Buenos_Aires",
