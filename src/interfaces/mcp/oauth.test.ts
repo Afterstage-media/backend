@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type ActiveUser, type UserDirectory } from "../http/security.js";
-import { MemoryMcpOAuthStore, McpOAuthProvider } from "./oauth.js";
+import { MemoryMcpOAuthStore, McpOAuthProvider, mcpScopeRoles } from "./oauth.js";
 
 const response = () => {
   const result: { body?: string; redirectTo?: string; redirectStatus?: number } = {};
@@ -134,4 +134,10 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
     ?.replaceAll("&amp;", "&");
   assert.equal(new URL(webCallbackUrl!).origin, "https://chatgpt.com");
   assert.equal(new URL(webCallbackUrl!).searchParams.get("iss"), "https://afterstage.ar/");
+});
+
+test("solo administradores pueden autorizar la gestión global de reportes", () => {
+  assert.deepEqual(mcpScopeRoles["bug_reports:admin"], ["admin"]);
+  assert.equal(mcpScopeRoles["bug_reports:read"].includes("editor"), true);
+  assert.equal((mcpScopeRoles["bug_reports:admin"] as readonly string[]).includes("editor"), false);
 });

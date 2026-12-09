@@ -9,6 +9,8 @@ import path from "node:path";
 import os from "node:os";
 import { createApp, insuranceNotificationText } from "./app.js";
 import { ContentManager } from "../../application/content-manager.js";
+import { BugReportManager } from "../../application/bug-report-manager.js";
+import type { BugReport } from "../../domain/bug-reports/types.js";
 import { MetaPublisher } from "../../infrastructure/integrations/meta.js";
 import { ContentStore } from "../../infrastructure/persistence/content-store.js";
 import { MediaAssetStore } from "../../infrastructure/persistence/media-assets.js";
@@ -895,5 +897,79 @@ test("deduplica la creación HTTP de piezas sociales con la misma clave MCP", as
     assert.equal(operations.length, 1);
     assert.equal(operations[0]?.status, "completed");
     assert.deepEqual(Object.keys(operations[0]?.result ?? {}), ["id"]);
+  });
+});
+
+test("los reportes requieren sesión y solo admin puede ver y resolver los ajenos", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-bug-api-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const entries: BugReport[] = [];
+  const reports = new BugReportManager({
+    async create(report) {
+      entries.push(report);
+    },
+    async listForReporter(reporterId) {
+      return entries.filter((report) => report.reporterId === reporterId);
+    },
+    async listAll() {
+      return entries;
+    },
+    async resolve(id) {
+      const report = entries.find((entry) => entry.id === id && entry.status === "OPEN");
+      if (!report) return undefined;
+      report.status = "RESOLVED";
+      report.resolvedAt = new Date().toISOString();
+      return report;
+    },
+  });
+  const app = await createApp(
+    new ContentManager(new ContentStore(directory)),
+    new PressManager(new PressStore(directory)),
+    ...([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ] as const),
+    reports,
+  );
+  await withServer(app, async (base) => {
+    const send = (route: string, authorization?: string, method = "GET", body?: object) =>
+      fetch(`${base}${route}`, {
+        method,
+        headers: {
+          ...(authorization ? { Authorization: `Bearer ${authorization}` } : {}),
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    assert.equal((await send("/api/bug-reports")).status, 401);
+    assert.equal((await send("/api/bug-reports", undefined, "POST", {})).status, 401);
+    const created = await send("/api/bug-reports", testTokens.editor, "POST", {
+      title: "No guarda el borrador",
+      description: "Al intentar guardar la nota aparece un error.",
+    });
+    assert.equal(created.status, 201);
+    const { report } = (await created.json()) as { report: BugReport };
+    assert.equal(report.reporterId, "editor");
+    const other = await send("/api/bug-reports", testTokens.auditor);
+    assert.deepEqual(await other.json(), { reports: [] });
+    assert.equal((await send("/api/admin/bug-reports", testTokens.editor)).status, 403);
+    const admin = await send("/api/admin/bug-reports", testTokens.admin);
+    assert.equal(admin.status, 200);
+    const resolved = await send(`/api/admin/bug-reports/${report.id}/resolve`, testTokens.admin, "PATCH");
+    assert.equal(resolved.status, 200);
+    assert.equal(((await resolved.json()) as { report: BugReport }).report.status, "RESOLVED");
   });
 });
