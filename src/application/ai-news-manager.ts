@@ -10,7 +10,8 @@ import {
 } from "../domain/ai-news/types.js";
 import { aiAnalysisSchema, aiCopySchema, aiWeeklyDigestSchema } from "../domain/ai-news/types.js";
 import { GeminiClient } from "../infrastructure/integrations/gemini.js";
-import { findEditorialPressImage, type EditorialPressImage } from "./editorial-press-images.js";
+import type { EditorialPressImage } from "../infrastructure/integrations/editorial-press-image.js";
+import { findEditorialPressImage } from "./editorial-press-images.js";
 
 export const aiNewsEditorialGuidance = [
   "Escribí para un medio argentino de música, en español rioplatense natural: cercano, claro y periodístico, sin voz de comunicado ni lunfardo forzado.",
