@@ -436,6 +436,8 @@ const toolScopes: Record<string, readonly McpScope[]> = {
   crear_nota: ["notes:write"],
   crear_reporte_bug: ["bug_reports:write"],
   listar_reportes_bug: ["bug_reports:read"],
+  listar_reportes_bug_admin: ["bug_reports:admin"],
+  resolver_reporte_bug: ["bug_reports:admin"],
   recompartir_nota_instagram: ["instagram:publish"],
   crear_carrusel_instagram: ["notes:write"],
   crear_grafica_tipografica_instagram: ["notes:write"],
@@ -1795,12 +1797,15 @@ export const createRemoteMcpServer = (
     },
   );
 
-  const bugReportsUnavailable = (): never => { throw new Error("El registro de reportes no está configurado"); };
+  const bugReportsUnavailable = (): never => {
+    throw new Error("El registro de reportes no está configurado");
+  };
   registerTool(
     "crear_reporte_bug",
     {
       title: "Reportar un error o una función faltante",
-      description: "Envía un reporte a Afterstage asociado únicamente a la cuenta autenticada. No crea issues ni contacta a terceros.",
+      description:
+        "Envía un reporte a Afterstage asociado únicamente a la cuenta autenticada. No crea issues ni contacta a terceros.",
       inputSchema: {
         type: z.enum(["BUG", "MISSING_FEATURE"]).default("BUG"),
         title: z.string().trim().min(4).max(160),
@@ -1808,12 +1813,22 @@ export const createRemoteMcpServer = (
         steps: z.string().trim().max(3000).optional(),
         pageUrl: z.string().trim().max(240).optional(),
       },
-      outputSchema: z.object({ report: z.object({ id: z.string(), status: z.literal("OPEN"), createdAt: z.string() }).passthrough() }),
+      outputSchema: z.object({
+        report: z.object({ id: z.string(), status: z.literal("OPEN"), createdAt: z.string() }).passthrough(),
+      }),
       annotations: { destructiveHint: false, idempotentHint: false },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:write"] }] },
     },
     async (input, extra) => {
-      const actor = authFromExtra(extra, "bug_reports:write", ["admin", "editor", "press", "directory", "community", "auditor", "social"]);
+      const actor = authFromExtra(extra, "bug_reports:write", [
+        "admin",
+        "editor",
+        "press",
+        "directory",
+        "community",
+        "auditor",
+        "social",
+      ]);
       if (!bugReports) bugReportsUnavailable();
       const report = await bugReports!.create(bugReportInputSchema.parse(input), actor.userId);
       return textResult({ report });
@@ -1824,13 +1839,24 @@ export const createRemoteMcpServer = (
     {
       title: "Ver mis reportes de errores",
       description: "Lista solo los reportes asociados a la cuenta autenticada.",
-      inputSchema: { status: z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN"), limit: z.number().int().min(1).max(50).default(20) },
+      inputSchema: {
+        status: z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN"),
+        limit: z.number().int().min(1).max(50).default(20),
+      },
       outputSchema: z.object({ reports: z.array(z.unknown()) }),
       annotations: { readOnlyHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:read"] }] },
     },
     async ({ status, limit }, extra) => {
-      const actor = authFromExtra(extra, "bug_reports:read", ["admin", "editor", "press", "directory", "community", "auditor", "social"]);
+      const actor = authFromExtra(extra, "bug_reports:read", [
+        "admin",
+        "editor",
+        "press",
+        "directory",
+        "community",
+        "auditor",
+        "social",
+      ]);
       if (!bugReports) bugReportsUnavailable();
       return textResult({ reports: await bugReports!.list(actor.userId, status, limit) });
     },
@@ -1841,7 +1867,10 @@ export const createRemoteMcpServer = (
     {
       title: "Revisar reportes de errores (admin)",
       description: "Lista reportes enviados por los usuarios para triage. Solo disponible para administradores.",
-      inputSchema: { status: z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN"), limit: z.number().int().min(1).max(50).default(20) },
+      inputSchema: {
+        status: z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN"),
+        limit: z.number().int().min(1).max(50).default(20),
+      },
       outputSchema: z.object({ reports: z.array(z.unknown()) }),
       annotations: { readOnlyHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }] },

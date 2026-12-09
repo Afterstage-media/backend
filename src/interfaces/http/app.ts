@@ -1647,7 +1647,8 @@ export const createApp = async (
     if (!actor) return response.status(401).json({ error: "No autorizado" });
     const status = z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN").safeParse(request.query.status);
     const limitValue = z.coerce.number().int().min(1).max(50).default(20).safeParse(request.query.limit);
-    if (!status.success || !limitValue.success) return response.status(400).json({ error: "invalid_bug_report_filter" });
+    if (!status.success || !limitValue.success)
+      return response.status(400).json({ error: "invalid_bug_report_filter" });
     response.json({ reports: await bugReports.list(actor.id, status.data, limitValue.data) });
   });
   app.post("/api/bug-reports", requireRole(...bugReportRoles), async (request, response) => {
@@ -1655,14 +1656,16 @@ export const createApp = async (
     const actor = (request as typeof request & { actor?: { id: string } }).actor;
     if (!actor) return response.status(401).json({ error: "No autorizado" });
     const parsed = bugReportInputSchema.safeParse(request.body);
-    if (!parsed.success) return response.status(400).json({ error: "invalid_bug_report", details: parsed.error.flatten() });
+    if (!parsed.success)
+      return response.status(400).json({ error: "invalid_bug_report", details: parsed.error.flatten() });
     response.status(201).json({ report: await bugReports.create(parsed.data, actor.id) });
   });
   app.get("/api/admin/bug-reports", requireRole("admin"), async (request, response) => {
     if (!bugReports) return response.status(503).json({ error: "bug_reports_not_configured" });
     const status = z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN").safeParse(request.query.status);
     const limitValue = z.coerce.number().int().min(1).max(50).default(20).safeParse(request.query.limit);
-    if (!status.success || !limitValue.success) return response.status(400).json({ error: "invalid_bug_report_filter" });
+    if (!status.success || !limitValue.success)
+      return response.status(400).json({ error: "invalid_bug_report_filter" });
     response.json({ reports: await bugReports.listAll(status.data, limitValue.data) });
   });
   app.patch("/api/admin/bug-reports/:id/resolve", requireRole("admin"), async (request, response) => {

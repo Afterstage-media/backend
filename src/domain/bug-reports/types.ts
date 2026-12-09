@@ -5,7 +5,12 @@ export const bugReportInputSchema = z.object({
   title: z.string().trim().min(4).max(160),
   description: z.string().trim().min(10).max(4_000),
   steps: z.string().trim().max(3_000).optional(),
-  pageUrl: z.string().trim().max(240).regex(/^\/[A-Za-z0-9/_:.~-]*$/, "La página debe ser una ruta local sin parámetros.").optional(),
+  pageUrl: z
+    .string()
+    .trim()
+    .max(240)
+    .regex(/^\/(?!\/)[A-Za-z0-9/_:.~-]*$/, "La página debe ser una ruta local sin parámetros.")
+    .optional(),
 });
 
 export const bugReportStatusSchema = z.enum(["OPEN", "RESOLVED"]);
