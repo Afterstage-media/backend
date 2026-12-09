@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AiNewsManager, argentinaEditorialDate, type AiNewsStore } from "./ai-news-manager.js";
+import { AiNewsManager, argentinaEditorialDate, chooseEditorialStory, type AiNewsStore } from "./ai-news-manager.js";
 import type { NewsSource, ScrapedItem } from "../domain/ai-news/types.js";
 
 class MemoryNewsStore implements AiNewsStore {
@@ -444,4 +444,42 @@ test("no redacta borradores automáticos a partir de un titular repetido como re
   const result = await manager.runDailyStoryDraft(async () => assert.fail("no debe redactar"));
   assert.equal(result.reason, "no-fresh-story");
   assert.equal(store.items[0]?.summary, "");
+});
+
+test("rota enfoques comparables, sin reemplazar una noticia fuerte ni reciclar una ya cubierta", () => {
+  const source = (title: string, url: string): ScrapedItem => ({
+    id: url,
+    sourceId: "prensa",
+    sourceName: "Prensa",
+    topic: "música",
+    title,
+    url,
+    summary: "Habrá venta de entradas desde el próximo viernes en tres puntos oficiales de la ciudad.",
+    scrapedAt: new Date().toISOString(),
+  });
+  const artist = {
+    coverage: "artists" as const,
+    relevanceScore: 95,
+    items: [source("Una banda presentó su gira", "https://prensa.example/gira")],
+  };
+  const festival = {
+    coverage: "festivals" as const,
+    relevanceScore: 90,
+    items: [source("Festival presentó su nueva grilla", "https://prensa.example/grilla")],
+  };
+  const independent = {
+    coverage: "independent" as const,
+    relevanceScore: 72,
+    items: [source("Un ciclo independiente llega al sur", "https://prensa.example/ciclo")],
+  };
+  const history = [{ title: "Otra nota anterior", coverage: "artists" as const }];
+  assert.equal(chooseEditorialStory([artist, festival, independent], history), festival);
+  assert.equal(chooseEditorialStory([artist, independent], history), artist);
+  assert.equal(
+    chooseEditorialStory(
+      [artist, festival],
+      [...history, { title: "Cubierto", sourceUrls: ["https://prensa.example/grilla?utm_source=red"] }],
+    ),
+    artist,
+  );
 });

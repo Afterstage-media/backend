@@ -137,6 +137,7 @@ const aiNewsWeeklyOutputSchema = z.object({
       itemIds: z.array(z.string().uuid()),
       relevanceScore: z.number().int(),
       reason: z.string(),
+      coverage: z.enum(["festivals", "artists", "independent", "music-streams", "industry"]).optional(),
       items: z.array(aiNewsItemOutputSchema),
     }),
   ),

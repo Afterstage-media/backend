@@ -218,7 +218,7 @@ class MongoAiNewsStore implements AiNewsStore {
       notes: Array.isArray(latest.notes) ? (latest.notes as Array<{ id: string; title: string; index?: number }>) : [],
     };
   }
-  async weeklyRunHistory(weekStartKey: string) {
+  async weeklyRunHistory(weekStartKey: string): ReturnType<NonNullable<AiNewsStore["weeklyRunHistory"]>> {
     const weekEnd = new Date(weekStartKey + "T12:00:00Z");
     weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
     const weekEndKey = weekEnd.toISOString().slice(0, 10);
@@ -229,7 +229,7 @@ class MongoAiNewsStore implements AiNewsStore {
     return runs.map((run) => ({
       date: String(run._id),
       notes: Array.isArray(run.notes)
-        ? (run.notes as Array<{ id: string; title: string; index?: number; sourceUrls?: string[] }>)
+        ? (run.notes as Awaited<ReturnType<NonNullable<AiNewsStore["weeklyRunHistory"]>>>[number]["notes"])
         : [],
     }));
   }

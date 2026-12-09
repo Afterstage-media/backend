@@ -51,3 +51,7 @@ La imagen original se conserva completa dentro de una placa 4:5: cabecera marfil
 Para el radar general, los feeds RSS/Atom y listados HTTPS registrados en AfterStage complementan a Google News. Solo entra al radar material dentro de la ventana pedida cuya fecha de publicación se pueda leer; la descarga no se usa como fecha editorial. Para listados HTML se lee `<time datetime="…">` o, si el formato del sitio lo requiere, el campo `datePattern`. Una fuente caída no invalida las demás.
 
 Las variantes del mismo tema se agrupan y Gemini puede unir coberturas de un mismo anuncio. Se prefieren los enlaces directos y los extractos con contexto. Si un resultado solo repite el titular, sirve para investigar pero no para generar por sí solo un borrador automático. Las publicaciones siguen pasando por revisión editorial.
+
+### Criterio del radar argentino
+
+Buscamos novedades de festivales masivos, regionales e independientes; lanzamientos, presentaciones de discos, giras y anuncios de fechas de artistas de distintos géneros; bandas emergentes y circuitos under; y propuestas de radio o streaming cuando hay música en vivo. No hay una lista fija de artistas ni de festivales. La pauta rota enfoques cuando hay noticias de calidad similar, sin rellenar cupos ni privilegiar la fama por sí misma.
