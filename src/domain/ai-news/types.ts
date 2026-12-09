@@ -41,12 +41,15 @@ export const aiAnalysisSchema = z.object({
   suggestedAngle: z.string().max(500),
   sourceIds: z.array(z.string().uuid()).max(30),
 });
+export const editorialLaneSchema = z.enum(["festivals", "artists", "independent", "music-streams", "industry"]);
+export type EditorialLane = z.infer<typeof editorialLaneSchema>;
 export const aiWeeklyDigestSchema = z.object({
   stories: z
     .array(
       z.object({
         itemIndexes: z.array(z.number().int().min(0).max(59)).min(1).max(10),
         relevanceScore: z.number().int().min(1).max(100),
+        coverage: editorialLaneSchema.optional(),
         reason: z.string().trim().min(1).max(500),
       }),
     )
