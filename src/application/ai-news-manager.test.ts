@@ -20,6 +20,9 @@ class MemoryNewsStore implements AiNewsStore {
   async listItems(topic?: string) {
     return this.items.filter((item) => !topic || item.topic === topic);
   }
+  async findItemsByIds(ids: string[]) {
+    return ids.flatMap((id) => this.items.filter((item) => item.id === id));
+  }
   async saveItems(items: ScrapedItem[]) {
     for (const item of items) {
       const existing = this.items.findIndex((candidate) => candidate.url === item.url);
@@ -321,4 +324,42 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
   assert.match(userPrompt, /No inventes URL/);
   assert.equal(result.imageRecommendation.kind, "brand_graphic");
   assert.equal(result.imageRecommendation.sourceUrl, null);
+});
+
+test("el paquete usa los IDs seleccionados aunque otra búsqueda cambie el tema", async (context) => {
+  const store = new MemoryNewsStore();
+  const id = "7096da48-ed8d-4ba3-a4a7-5969ad2d21be";
+  store.items = [
+    {
+      id,
+      sourceId: "google-news-rss",
+      sourceName: "Fuente de prueba",
+      topic: "otra búsqueda",
+      title: "Novedad de música",
+      url: "https://example.com/news",
+      summary: "Detalle confirmado",
+      scrapedAt: "2026-12-08T00:00:00Z",
+    },
+  ];
+  const { GeminiClient } = await import("../infrastructure/integrations/gemini.js");
+  const gemini = new GeminiClient();
+  const generate = context.mock.method(gemini, "generate", async (input: { data: unknown }) => {
+    const data = input.data as { sourceItems: Array<{ id: string }> };
+    assert.deepEqual(
+      data.sourceItems.map((item) => item.id),
+      [id],
+    );
+    throw new Error("Gemini recibió las referencias correctas");
+  });
+  const manager = new AiNewsManager(store, gemini);
+
+  await assert.rejects(
+    () => manager.createPackageFromItems("búsqueda inicial", [id, id]),
+    /Gemini recibió las referencias correctas/,
+  );
+  await assert.rejects(
+    () => manager.createPackageFromItems("búsqueda inicial", [id, "1696da48-ed8d-4ba3-a4a7-5969ad2d21be"]),
+    /No están disponibles todas las fuentes/,
+  );
+  assert.equal(generate.mock.callCount(), 1);
 });
