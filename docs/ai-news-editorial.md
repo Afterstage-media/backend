@@ -45,3 +45,9 @@ La política debe ser configurada por el equipo solo después de verificar la li
 ```
 
 La imagen original se conserva completa dentro de una placa 4:5: cabecera marfil con AFTER / STAGE. violeta, «AGENDA MUSICAL», contexto breve y un acento violeta fino. No se recorta ni se pinta sobre la imagen. El crédito y las URLs de origen/licencia quedan en el registro y en los metadatos del recurso, nunca como línea sobre la imagen. La revisión de derechos/autenticidad del recurso permanece pendiente y sigue siendo obligatoria antes de publicar. Si no hay una fuente configurada con crédito, el sistema guarda el texto como borrador con visual pendiente y no genera una placa genérica.
+
+## Fuentes de novedades
+
+Para el radar general, los feeds RSS/Atom y listados HTTPS registrados en AfterStage complementan a Google News. Solo entra al radar material dentro de la ventana pedida cuya fecha de publicación se pueda leer; la descarga no se usa como fecha editorial. Para listados HTML se lee `<time datetime="…">` o, si el formato del sitio lo requiere, el campo `datePattern`. Una fuente caída no invalida las demás.
+
+Las variantes del mismo tema se agrupan y Gemini puede unir coberturas de un mismo anuncio. Se prefieren los enlaces directos y los extractos con contexto. Si un resultado solo repite el titular, sirve para investigar pero no para generar por sí solo un borrador automático. Las publicaciones siguen pasando por revisión editorial.
