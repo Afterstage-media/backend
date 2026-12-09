@@ -32,6 +32,8 @@ export const mcpScopes = [
   "platform:read",
   "platform:write",
   "instagram:publish",
+  "bug_reports:read",
+  "bug_reports:write",
 ] as const;
 export type McpScope = (typeof mcpScopes)[number];
 
@@ -50,6 +52,8 @@ export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
   "mail:reply": ["admin", "editor", "press", "community"],
   "platform:read": ["admin", "editor", "press", "community", "auditor"],
   "platform:write": ["admin", "editor", "press", "community", "directory"],
+  "bug_reports:read": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
+  "bug_reports:write": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
   "instagram:publish": ["admin", "editor", "social"],
 };
 

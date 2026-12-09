@@ -75,6 +75,8 @@ import { MemorySocialSeriesStore } from "../../infrastructure/persistence/social
 import { SocialTemplateRenderer } from "../../infrastructure/integrations/social-template-renderer.js";
 import type { InstagramConnectionStore } from "../../infrastructure/persistence/instagram-connections.js";
 import type { AiNewsManager } from "../../application/ai-news-manager.js";
+import { BugReportManager } from "../../application/bug-report-manager.js";
+import { bugReportInputSchema } from "../../domain/bug-reports/types.js";
 import type { EditorialVoiceRepository } from "../../infrastructure/persistence/editorial-voice-store.js";
 import { MailboxManager, MailSendingNotConfiguredError } from "../../application/mailbox-manager.js";
 import { inboundMailSchema, mailReplyIdempotencyKeySchema, mailReplySchema } from "../../domain/mail/types.js";
@@ -450,6 +452,7 @@ export const createApp = async (
   instagramTrustedCollaborators?: InstagramTrustedCollaboratorStore,
   socialSeries?: SocialSeriesRepository,
   aiNews?: AiNewsManager,
+  bugReports?: BugReportManager,
 ) => {
   const app = express();
   const outboundMailer = mailer ?? new PressMailer();
@@ -591,6 +594,7 @@ export const createApp = async (
         seriesStore,
         platform,
         aiNews,
+        bugReports,
       );
   }
   app.use(
@@ -1636,6 +1640,24 @@ export const createApp = async (
 
   app.use("/api", requireRole("admin", "editor", "press", "directory", "community", "auditor", "social"));
   const aiNewsUnavailable = { error: "El módulo de novedades no está configurado" };
+  const bugReportRoles = ["admin", "editor", "press", "directory", "community", "auditor", "social"] as const;
+  app.get("/api/bug-reports", requireRole(...bugReportRoles), async (request, response) => {
+    if (!bugReports) return response.status(503).json({ error: "bug_reports_not_configured" });
+    const actor = (request as typeof request & { actor?: { id: string } }).actor;
+    if (!actor) return response.status(401).json({ error: "No autorizado" });
+    const status = z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN").safeParse(request.query.status);
+    const limitValue = z.coerce.number().int().min(1).max(50).default(20).safeParse(request.query.limit);
+    if (!status.success || !limitValue.success) return response.status(400).json({ error: "invalid_bug_report_filter" });
+    response.json({ reports: await bugReports.list(actor.id, status.data, limitValue.data) });
+  });
+  app.post("/api/bug-reports", requireRole(...bugReportRoles), async (request, response) => {
+    if (!bugReports) return response.status(503).json({ error: "bug_reports_not_configured" });
+    const actor = (request as typeof request & { actor?: { id: string } }).actor;
+    if (!actor) return response.status(401).json({ error: "No autorizado" });
+    const parsed = bugReportInputSchema.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invalid_bug_report", details: parsed.error.flatten() });
+    response.status(201).json({ report: await bugReports.create(parsed.data, actor.id) });
+  });
   app.get("/api/ai-news/sources", requireRole("admin", "editor"), async (_request, response) => {
     if (!aiNews) return response.status(503).json(aiNewsUnavailable);
     response.json({ sources: await aiNews.listSources(), geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
