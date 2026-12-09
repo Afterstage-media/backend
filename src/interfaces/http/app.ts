@@ -32,6 +32,7 @@ import { socialEditorialStandards } from "../../domain/content/social-editorial-
 import { IdempotentOperationError, PressManager } from "../../application/press-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { EventsFeed } from "../../infrastructure/integrations/events-feed.js";
+import { eventScheduleExpired } from "../../domain/press/event-schedule.js";
 import {
   audit,
   auditMiddleware,
@@ -320,17 +321,6 @@ export const insuranceNotificationText = (item: {
     return lines.join("\n");
   })();
 const cdata = (value: string): string => value.replace(/]]>/g, "]]]]><![CDATA[>");
-const eventScheduleEnd = (event: {
-  startsAt?: string | null;
-  endsAt?: string | null;
-  dates?: string[];
-}): number | undefined => {
-  const dates = [...(event.dates ?? []), event.startsAt, event.endsAt]
-    .filter((date): date is string => Boolean(date))
-    .map((date) => Date.parse(date))
-    .filter(Number.isFinite);
-  return dates.length ? Math.max(...dates) : undefined;
-};
 const validSignature = async (file: Express.Multer.File): Promise<boolean> => {
   const bytes = await readFile(file.path);
   if (file.mimetype === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -1134,10 +1124,7 @@ export const createApp = async (
     const snapshot = await press.snapshot();
     const now = Date.now();
     const local = snapshot.events.filter(
-      (event) =>
-        !isDemoEvent(event) &&
-        event.status === "planned" &&
-        (eventScheduleEnd(event) === undefined || eventScheduleEnd(event)! >= now),
+      (event) => !isDemoEvent(event) && event.status === "planned" && !eventScheduleExpired(event, now),
     );
     const external = (await eventsFeed.list()).filter((event) => !isDemoEvent(event));
     const location = distanceQuery.safeParse({
