@@ -1658,6 +1658,21 @@ export const createApp = async (
     if (!parsed.success) return response.status(400).json({ error: "invalid_bug_report", details: parsed.error.flatten() });
     response.status(201).json({ report: await bugReports.create(parsed.data, actor.id) });
   });
+  app.get("/api/admin/bug-reports", requireRole("admin"), async (request, response) => {
+    if (!bugReports) return response.status(503).json({ error: "bug_reports_not_configured" });
+    const status = z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN").safeParse(request.query.status);
+    const limitValue = z.coerce.number().int().min(1).max(50).default(20).safeParse(request.query.limit);
+    if (!status.success || !limitValue.success) return response.status(400).json({ error: "invalid_bug_report_filter" });
+    response.json({ reports: await bugReports.listAll(status.data, limitValue.data) });
+  });
+  app.patch("/api/admin/bug-reports/:id/resolve", requireRole("admin"), async (request, response) => {
+    if (!bugReports) return response.status(503).json({ error: "bug_reports_not_configured" });
+    const id = z.string().uuid().safeParse(request.params.id);
+    if (!id.success) return response.status(400).json({ error: "invalid_bug_report_id" });
+    const report = await bugReports.resolve(id.data);
+    if (!report) return response.status(404).json({ error: "bug_report_not_found_or_resolved" });
+    response.json({ report });
+  });
   app.get("/api/ai-news/sources", requireRole("admin", "editor"), async (_request, response) => {
     if (!aiNews) return response.status(503).json(aiNewsUnavailable);
     response.json({ sources: await aiNews.listSources(), geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
