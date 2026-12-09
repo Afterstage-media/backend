@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { AiNewsManager } from "../../application/ai-news-manager.js";
+import type { ScrapedItem } from "../../domain/ai-news/types.js";
 import { ContentManager } from "../../application/content-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
@@ -131,6 +133,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "analizar_novedades_gemini",
         "crear_copy_gemini",
         "crear_paquete_novedad_gemini",
+        "generar_borrador_novedad",
         "buscar_novedades_semana",
         "estado_automatizacion_novedades",
         "eliminar_fuente_novedades",
@@ -734,6 +737,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "analizar_novedades_gemini",
         "crear_copy_gemini",
         "crear_paquete_novedad_gemini",
+        "generar_borrador_novedad",
         "buscar_novedades_semana",
         "estado_automatizacion_novedades",
         "eliminar_fuente_novedades",
@@ -831,6 +835,120 @@ test("informa el build de cada componente desde el artefacto sin inferirlo desde
     assert.equal(data.ci.backendBuildRun, "421.1");
     assert.equal(data.ci.frontendBuildRun, "420.1");
     assert.equal(data.configuration.status, "unknown");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("genera desde una selección del radar un borrador de Instagram con fuente interna y sin duplicar", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-radar-drafts-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  context.after(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+  const item: ScrapedItem = {
+    id: "a9db0111-42f4-4389-abc5-de8060808e06",
+    title: "Nora Polar presenta su álbum en Rosario",
+    sourceName: "Prensa de la artista",
+    sourceId: "press",
+    topic: "lanzamientos",
+    url: "https://example.com/comunicados/nora-polar",
+    summary: "La presentación en vivo será el sábado 12 de diciembre a las 21 en el centro cultural Los Puentes.",
+    scrapedAt: "2026-12-09T10:00:00Z",
+  };
+  const aiNews = new AiNewsManager({
+    listSources: async () => [],
+    saveSource: async () => {},
+    removeSource: async () => false,
+    listItems: async () => [item],
+    findItemsByIds: async (ids) => (ids.includes(item.id) ? [item] : []),
+    saveItems: async () => {},
+  });
+  let geminiCalls = 0;
+  context.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    assert.equal(new URL(String(url)).hostname, "generativelanguage.googleapis.com");
+    geminiCalls++;
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    articleTitle: item.title,
+                    articleSummary: "El debut se presenta en vivo este sábado.",
+                    articleBody: item.summary,
+                    instagramPost:
+                      "Nora Polar presenta su disco en Rosario.\n\nEste sábado a las 21, en Los Puentes.\nFuente: comunicado",
+                    stories: [],
+                    hashtags: ["#NoraPolar", "Rosario", "EnVivo"],
+                    imageRecommendation: {
+                      kind: "no_image",
+                      rationale: "Sin imagen",
+                      searchQuery: "",
+                      altText: "",
+                      sourceUrl: null,
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+  });
+  const manager = new ContentManager(new ContentStore(directory));
+  const server = createRemoteMcpServer(
+    manager,
+    undefined,
+    undefined,
+    ["editor"],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    aiNews,
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const send = clientTransport.send.bind(clientTransport);
+  let auth = authInfo(["editor"]);
+  clientTransport.send = (message, options) => send(message, { ...options, authInfo: auth });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "radar-draft-contract", version: "1.0.0" });
+  await client.connect(clientTransport);
+  try {
+    const input = { name: "generar_borrador_novedad", arguments: { query: "música Argentina", itemIds: [item.id] } };
+    const missing = await client.callTool({
+      ...input,
+      arguments: { ...input.arguments, itemIds: ["39df7e01-3903-4267-9bcc-81a35daf98a5"] },
+    });
+    assert.equal(missing.isError, true);
+    const created = await client.callTool(input);
+    assert.equal(created.isError ?? false, false);
+    const draft = created.structuredContent as Record<string, unknown>;
+    assert.equal(draft?.status, "draft");
+    assert.equal(draft?.imageStatus, "visual-pending");
+    assert.match(String(draft?.source), /comunicados\/nora-polar/);
+    assert.doesNotMatch(String(draft?.instagramCopy), /Fuente:/);
+    const retry = await client.callTool(input);
+    const replay = retry.structuredContent as Record<string, unknown>;
+    assert.equal(replay.id, draft.id);
+    assert.equal(replay.reused, true);
+    assert.equal(geminiCalls, 1);
+    assert.equal((await manager.store.list()).length, 1);
+    auth = authInfo(["viewer"]);
+    const denied = await client.callTool(input);
+    assert.equal(denied.isError, true);
   } finally {
     await client.close();
     await server.close();
