@@ -884,6 +884,46 @@ export class AiNewsManager {
       instructions: [aiNewsEditorialGuidance, instructions].filter(Boolean).join(" "),
     });
   }
+  async prepareSelectedFeedDraft(query: string, itemIds: string[], instructions = "") {
+    const ids = [...new Set(itemIds)];
+    const items = (await this.store.findItemsByIds(ids)).sort(editorialOrder);
+    if (!ids.length || items.length !== ids.length)
+      throw new Error("No están disponibles todas las fuentes de esta noticia");
+    if (!items.some(hasReportingDetail))
+      throw new Error("Esta selección solo tiene titulares: agregá un enlace con datos concretos antes de redactar");
+    const { sourceLabel, sources } = summarizeEditorialSources(items);
+    if (!sources) throw new Error("La selección no tiene un enlace verificable que se pueda guardar");
+    const copy = await this.createPackageFromItems(
+      query,
+      items.map((item) => item.id),
+      [
+        "Devolvé un copy de Instagram listo para revisar y usar: titular hasta 100 caracteres, bajada hasta 130 y caption de 2 o 3 párrafos cortos de hasta 1900 caracteres en total. El primer renglón dice qué pasó, sin muletillas ni hype. Cerrá con un dato que sirva o una pregunta natural solo si suma, sin llamado genérico. No pongas una línea Fuente, créditos, URLs ni placeholders en el caption: las referencias van en el registro interno. No fabriques un recinto, fecha ni preventa; distinguí lanzamiento digital de presentación en vivo y preventa de venta general.",
+        instructions,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+    const caption = copy.instagramPost
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(fuentes?|v[ií]a|cr[eé]ditos?)\s*:/i.test(line))
+      .join("\n")
+      .trim();
+    if (!caption) throw new Error("Gemini no devolvió un copy utilizable para Instagram");
+    const hashtags = [...new Set(copy.hashtags.map((tag) => tag.trim().replace(/^#+/, "")))]
+      .filter((tag) => /^[\p{L}\p{N}_]+$/u.test(tag))
+      .slice(0, 5);
+    const copyWithTags = [caption, hashtags.map((tag) => "#" + tag).join(" ")].filter(Boolean).join("\n\n");
+    return {
+      title: copy.articleTitle,
+      summary: copy.articleSummary,
+      body: copy.articleBody,
+      instagramCopy: copyWithTags.length <= 2200 ? copyWithTags : caption,
+      source: sources,
+      sourceLabel,
+      tags: ["música", "novedades"],
+      photo: await findEditorialPressImage(items, copy.articleTitle),
+    };
+  }
   async createPackageFromItems(query: string, itemIds: string[], instructions = ""): Promise<AiCopy> {
     const ids = [...new Set(itemIds)].slice(0, 10);
     if (!ids.length) throw new Error("Seleccioná una noticia con fuentes asociadas");

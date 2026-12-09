@@ -55,3 +55,9 @@ Las variantes del mismo tema se agrupan y Gemini puede unir coberturas de un mis
 ### Criterio del radar argentino
 
 Buscamos novedades de festivales masivos, regionales e independientes; lanzamientos, presentaciones de discos, giras y anuncios de fechas de artistas de distintos géneros; bandas emergentes y circuitos under; y propuestas de radio o streaming cuando hay música en vivo. No hay una lista fija de artistas ni de festivales. La pauta rota enfoques cuando hay noticias de calidad similar, sin rellenar cupos ni privilegiar la fama por sí misma.
+
+### Flujo desde MCP
+
+1. Llamá a `buscar_novedades_semana` para refrescar fuentes, agrupar por hecho y ver la prioridad y los IDs de cada resultado.
+2. Pasá los `itemIds` de **una** historia a `generar_borrador_novedad`. Gemini redacta con las fuentes de esa selección y devuelve el ID del post borrador, el copy y el estado del visual. La misma selección no crea otro borrador al repetir la llamada.
+3. Revisá los datos, el tono y los derechos de imagen en AfterStage. La herramienta no programa ni publica. Si solo hay titulares, devolvé el tema a investigación; si falta una imagen de prensa compatible, el texto queda como borrador con visual pendiente.

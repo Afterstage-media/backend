@@ -483,6 +483,7 @@ const toolScopes: Record<string, readonly McpScope[]> = {
   buscar_novedades_semana: ["notes:write"],
   estado_automatizacion_novedades: ["notes:read"],
   crear_paquete_novedad_gemini: ["notes:write"],
+  generar_borrador_novedad: ["notes:write"],
   guardar_fuente_novedades: ["notes:write"],
   eliminar_fuente_novedades: ["notes:write"],
   scrapear_novedades: ["notes:write"],
@@ -733,7 +734,7 @@ export const createRemoteMcpServer = (
     {
       title: "Buscar y ordenar novedades musicales recientes",
       description:
-        "Busca novedades musicales generales para Argentina en varias consultas de Google News RSS, agrupa noticias repetidas por titular y usa Gemini para ordenar hasta diez hechos recientes. Conserva enlaces y medios; devuelve una selección de respaldo si el ranking de Gemini no responde. No crea ni publica notas.",
+        "Consulta las fuentes activas de AfterStage y búsquedas temáticas de Google News RSS, agrupa coberturas del mismo hecho y prioriza con Gemini hasta diez novedades. Cada historia devuelve itemIds, fuentes, prioridad y motivo. El modo de respaldo no equivale a curaduría. No publica ni crea borradores; pasá los itemIds de una sola historia a generar_borrador_novedad para guardarla.",
       inputSchema: {
         query: z.string().trim().min(1).max(180).default("música Argentina"),
         days: z.number().int().min(1).max(14).default(7),
@@ -794,6 +795,89 @@ export const createRemoteMcpServer = (
       authFromExtra(extra, "notes:write", writeNotesRoles);
       if (!aiNews) aiNewsUnavailable();
       return textResult({ copy: await aiNews!.createPackageFromItems(query, itemIds, instructions) });
+    },
+  );
+  registerTool(
+    "generar_borrador_novedad",
+    {
+      title: "Generar y guardar un borrador de Instagram a partir del radar",
+      description:
+        "Recibe los itemIds de una sola historia de buscar_novedades_semana, prepara un copy con Gemini y guarda un post como borrador para revisión. Si no hay foto de prensa utilizable, deja el visual pendiente. Si no hay hechos más allá del titular, no inventa un borrador. Nunca programa ni publica.",
+      inputSchema: {
+        query: z.string().trim().min(1).max(180),
+        itemIds: z.array(z.string().uuid()).min(1).max(10),
+        instructions: z.string().max(2000).optional(),
+      },
+      outputSchema: z.object({
+        id: z.string(),
+        title: z.string(),
+        status: z.enum(contentStatuses),
+        instagramCopy: z.string(),
+        source: z.string(),
+        imageStatus: z.enum(["review-pending", "visual-pending"]),
+        reused: z.boolean(),
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ query, itemIds, instructions }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      if (!aiNews) aiNewsUnavailable();
+      const ids = [...new Set(itemIds)].sort();
+      const key =
+        "mcp-editorial-news:" +
+        createHash("sha256")
+          .update(JSON.stringify([actor.userId, ids]))
+          .digest("hex");
+      const response = (item: ContentItem, reused: boolean) =>
+        textResult({
+          id: item.id,
+          title: item.title,
+          status: item.status,
+          instagramCopy: item.instagramCopy,
+          source: item.source,
+          imageStatus: item.assets.length ? "review-pending" : "visual-pending",
+          reused,
+        });
+      const existing = await manager.store.findByIdempotencyKey(key);
+      if (existing) return response(existing, true);
+      const news = await aiNews!.prepareSelectedFeedDraft(query, ids, instructions);
+      const notes =
+        "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.";
+      const template = news.photo ? await templates.findBySlug("noticia-musical") : undefined;
+      const values: Record<string, string> = {
+        headline: news.title,
+        summary: news.summary,
+        context: news.summary,
+        source: news.sourceLabel,
+      };
+      const compatibleTemplate =
+        template?.status === "published" &&
+        template.outputType === "post" &&
+        template.channels.includes("instagram") &&
+        Boolean(values[template.slides[0]?.titleField ?? "headline"]) &&
+        template.fields.every(
+          (field) =>
+            (values[field.key]?.length ?? 0) <= field.maxLength && (!field.required || Boolean(values[field.key])),
+        );
+      const post =
+        template && compatibleTemplate && news.photo
+          ? await manager.prepareEditorialPressGraphic(template, { ...news, idempotencyKey: key, notes }, news.photo)
+          : await manager.create({
+              title: news.title,
+              summary: news.summary,
+              body: news.body,
+              instagramCopy: news.instagramCopy,
+              tags: [...news.tags, "Visual pendiente"],
+              source: news.source,
+              type: "post",
+              status: "draft",
+              channels: ["instagram"],
+              author: "Afterstage",
+              notes: notes + " Visual pendiente: adjuntá una imagen con procedencia y derechos antes de publicar.",
+              idempotencyKey: key,
+            });
+      return response(post, false);
     },
   );
   registerTool(
