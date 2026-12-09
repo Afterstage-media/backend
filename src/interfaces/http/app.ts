@@ -1684,11 +1684,17 @@ export const createApp = async (
     if (!aiNews) return response.status(503).json(aiNewsUnavailable);
     response.json({
       enabled: true,
-      cadence: "weekly",
-      day: "Monday",
+      cadence: "3_feed_drafts_weekly_plus_1_story_daily",
+      day: "Monday, Wednesday, Friday",
       time: "09:00",
+      feedDraftsPerWeek: 3,
+      feedDays: ["Monday", "Wednesday", "Friday"],
+      feedTime: "09:00",
+      dailyStoryDrafts: 1,
+      storyTime: "09:30",
       timeZone: "America/Argentina/Buenos_Aires",
-      action: "create_drafts_only",
+      action: "create_review_drafts_only",
+      autoPublish: false,
       lastRun: await aiNews.weeklyAutomationStatus(),
     });
   });

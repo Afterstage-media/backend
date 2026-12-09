@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -568,4 +569,61 @@ test("programa reintento para errores transitorios", async (context) => {
   assert.equal(retried.status, "scheduled");
   assert.equal(retried.attempts, 1);
   assert.ok(retried.nextAttemptAt);
+});
+
+test("noticias e historias editoriales generan JPEG reales en borrador, sin publicar", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => assert.fail("No debe publicar una pieza con revisión pendiente"),
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const feedTemplate = await templates.findBySlug("noticia-musical");
+  const storyTemplate = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(feedTemplate);
+  assert.ok(storyTemplate);
+  const copy = {
+    title: "Nuevo tema de una banda argentina",
+    summary: "El sello confirmó el estreno.",
+    instagramCopy: "El sello confirmó el estreno del nuevo tema.",
+    source: "https://example.com/anuncio",
+    tags: ["música"],
+  };
+  const post = await manager.prepareEditorialGraphic(
+    feedTemplate,
+    { ...copy, notes: "Revisión pendiente", idempotencyKey: "test-feed" },
+    [{ eyebrow: "NOVEDAD MUSICAL", title: copy.title, body: copy.summary }],
+    "jpeg",
+  );
+  const input = {
+    ...copy,
+    title: "El estreno en una historia",
+    headline: "La banda tiene un nuevo tema",
+    body: "El sello confirmó el estreno.",
+    sourceLabel: "Sello de prueba",
+    idempotencyKey: "test-story",
+  };
+  const story = await manager.prepareEditorialStoryDraft(storyTemplate, input);
+  assert.equal((await manager.prepareEditorialStoryDraft(storyTemplate, input)).id, story.id);
+  for (const [item, type, height] of [
+    [post, "post", 1350],
+    [story, "story", 1920],
+  ] as const) {
+    assert.equal(item.type, type);
+    assert.equal(item.status, "draft");
+    assert.equal(item.publishedAt, null);
+    assert.equal(item.scheduledAt, null);
+    assert.equal(item.assets.length, 1);
+    const metadata = await sharp(path.join(directory, item.assets[0]!.localPath)).metadata();
+    assert.equal(metadata.format, "jpeg");
+    assert.equal(metadata.space, "srgb");
+    assert.equal(metadata.width, 1080);
+    assert.equal(metadata.height, height);
+  }
 });
