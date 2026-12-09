@@ -14,6 +14,8 @@ import { GeminiClient } from "../infrastructure/integrations/gemini.js";
 export const aiNewsEditorialGuidance = [
   "Escribí para un medio argentino de música, en español rioplatense natural: cercano, claro y periodístico, sin voz de comunicado ni lunfardo forzado.",
   "Para la nota web: título específico, primer párrafo con el hecho y su atribución, y después contexto útil en párrafos cortos. No rellenes si la fuente ofrece pocos datos.",
+  "El titular debe contar el hecho que distingue esta noticia. La bajada debe aportar información, no repetir el título. El segundo párrafo debe sumar un detalle verificable; si no lo hay, no estires la nota. Separá los párrafos con una línea en blanco.",
+  "Para una previa no escribas como testigo. No uses muletillas de gacetilla como «según lo informado», «para quienes buscan asegurar su lugar» o «por el momento no trascendieron más detalles». Omití información faltante no esencial y atribuile cada dato a la fuente que realmente lo respalda.",
   "Para Instagram: abrí con el dato concreto que le importa a una persona que sigue música; sumá contexto breve y, si está verificado, un dato práctico local que alguien quiera guardar o compartir. El copy debe complementar la imagen, no repetirla palabra por palabra.",
   "Usá un tono cálido sin hype ni clickbait. No agregues preguntas genéricas, pedidos de compartir, promesas, adjetivos grandilocuentes ni emojis de compromiso. Una pregunta solo si abre una conversación genuina sobre la noticia; como máximo un emoji y solo si suma.",
   "Las historias forman una secuencia breve: una idea por placa, con avance claro desde la noticia hacia el dato útil. Hashtags: entre 3 y 5, específicos y pertinentes.",
@@ -26,6 +28,7 @@ export interface AiNewsStore {
   removeSource(id: string): Promise<boolean>;
   listItems(topic?: string, limit?: number): Promise<ScrapedItem[]>;
   saveItems(items: ScrapedItem[]): Promise<void>;
+  findItemsByIds(ids: string[]): Promise<ScrapedItem[]>;
   beginWeeklyRun?(
     weekKey: string,
   ): Promise<{ claimed: boolean; existing: Array<{ id: string; title: string; index: number }> }>;
@@ -222,8 +225,9 @@ export class AiNewsManager {
       const draftResults = new Map<number, { id: string; title: string }>();
       for (const existing of claim.existing) draftResults.set(existing.index, existing);
       const previous = await this.store.weeklyRunStatus?.();
-      const digest = await this.discoverWeekly("música Argentina", 7, 5, correlationId);
-      for (const [index, story] of digest.stories.slice(0, 5).entries()) {
+      const query = "música Argentina (rock OR metal OR punk OR indie)";
+      const digest = await this.discoverWeekly(query, 7, 2, correlationId);
+      for (const [index, story] of digest.stories.slice(0, 2).entries()) {
         const existing =
           draftResults.get(index) ??
           (previous?.week === weekKey
@@ -234,7 +238,7 @@ export class AiNewsManager {
           continue;
         }
         const copy = await this.createPackageFromItems(
-          "música Argentina",
+          query,
           story.itemIds,
           "Automatización semanal. Prepará un borrador verificable con fuentes; excluí todo hecho ambiguo o repetido. No inventes datos.",
         );
@@ -577,9 +581,9 @@ export class AiNewsManager {
     instructions = "",
   ): Promise<AiCopy> {
     const validatedAnalysis = aiAnalysisSchema.parse(analysis);
-    const sourceItems = (await this.store.listItems(undefined, 200))
-      .filter((item) => validatedAnalysis.sourceIds.includes(item.id))
-      .map(({ id, sourceName, topic, title, url, summary, scrapedAt }) => ({
+    const ids = [...new Set(validatedAnalysis.sourceIds)];
+    const sourceItems = (await this.store.findItemsByIds(ids)).map(
+      ({ id, sourceName, topic, title, url, summary, scrapedAt }) => ({
         id,
         sourceName,
         topic,
@@ -587,8 +591,10 @@ export class AiNewsManager {
         url,
         summary,
         scrapedAt,
-      }));
-    if (!sourceItems.length) throw new Error("No se encontraron las fuentes de esta noticia");
+      }),
+    );
+    if (!ids.length || sourceItems.length !== ids.length)
+      throw new Error("No se encontraron todas las fuentes de esta noticia");
     return this.gemini.generate({
       task: `Creá un borrador de nota web y copy listo para Instagram en formato ${format}. La nota debe explicar la noticia con contexto, atribuirla y tener entre 2 y 5 párrafos breves si el material alcanza. El caption debe ser breve (2 o 3 párrafos), aportar un dato concreto y práctico cuando esté verificado, y no repetir literalmente el arte. Para stories, armá una secuencia breve y progresiva. Recomendá source_image solo si la fuente incluye una fotografía editorial literal y verificable; en cualquier otro caso recomendá brand_graphic, que se renderiza como placa tipográfica editorial con hechos confirmados. Nunca generes, solicites ni uses una fotografía sintética como documental. Si la noticia no admite un visual responsable, elegí no_image. No inventes URL: sourceUrl solo puede ser la URL literal de imagen provista por la fuente; en otro caso null. Incluí artículo, instagramPost, stories, hashtags e imageRecommendation en el JSON.`,
       data: { analysis: validatedAnalysis, sourceItems },
@@ -599,10 +605,9 @@ export class AiNewsManager {
   async createPackageFromItems(query: string, itemIds: string[], instructions = ""): Promise<AiCopy> {
     const ids = [...new Set(itemIds)].slice(0, 10);
     if (!ids.length) throw new Error("Seleccioná una noticia con fuentes asociadas");
-    const available = await this.store.listItems(query.trim().slice(0, 80), 200);
-    const sourceItems = available
-      .filter((item) => ids.includes(item.id))
-      .map(({ id, sourceName, topic, title, url, summary, scrapedAt }) => ({
+    // A later discovery can recategorize a stored URL; its ID does not change.
+    const sourceItems = (await this.store.findItemsByIds(ids)).map(
+      ({ id, sourceName, topic, title, url, summary, scrapedAt }) => ({
         id,
         sourceName,
         topic,
@@ -610,8 +615,9 @@ export class AiNewsManager {
         url,
         summary,
         publishedAt: scrapedAt,
-      }));
-    if (!sourceItems.length) throw new Error("Las fuentes de esta noticia ya no están disponibles");
+      }),
+    );
+    if (sourceItems.length !== ids.length) throw new Error("No están disponibles todas las fuentes de esta noticia");
     return this.gemini.generate({
       task: "Creá un paquete editorial completo basado únicamente en las fuentes enviadas: título, bajada y nota web de 2–5 párrafos breves con atribución; copy de Instagram de 2–3 párrafos que complemente la nota; secuencia de hasta 3 historias; y entre 3 y 5 hashtags específicos. Fusioná fuentes que informan el mismo hecho sin repetir texto. Separá lo no confirmado dentro del artículo con atribución prudente o excluilo; nunca completes huecos con conocimiento propio. Las fuentes no contienen archivos de imagen: imageRecommendation debe ser brand_graphic o no_image y sourceUrl null. No sugieras ni generes una foto ni una ilustración para presentarla como foto documental.",
       data: { query, sourceItems },
