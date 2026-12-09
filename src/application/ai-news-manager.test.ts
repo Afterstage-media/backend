@@ -376,3 +376,72 @@ test("la pauta semanal propone borradores los lunes, miércoles y viernes en Bue
     assert.equal(argentinaEditorialDate(new Date(date)).scheduled, scheduled, date);
   }
 });
+
+test("integra RSS configurado cuando el buscador y otra fuente fallan y conserva el enlace directo", async (context) => {
+  const store = new MemoryNewsStore();
+  const manager = new AiNewsManager(store);
+  const source = await manager.saveSource({
+    name: "Agenda local",
+    url: "https://93.184.215.14/musica.xml",
+    topic: "agenda argentina",
+  });
+  await manager.saveSource({
+    name: "Feed caído",
+    url: "https://93.184.215.15/feed.xml",
+    topic: "lanzamientos",
+  });
+  const date = new Date().toUTCString();
+  context.mock.method(globalThis, "fetch", async (url: string | URL) =>
+    String(url) === source.url
+      ? new Response(
+          `<rss><channel>
+            <item><title>Festival local confirmó su nueva edición</title><link>https://agenda.example/festival?utm_source=feed#nota</link><pubDate>${date}</pubDate><description>Se hará en febrero con tres escenarios y la entrada general se pone a la venta este viernes.</description></item>
+            <item><title>Noticia vieja</title><link>https://agenda.example/vieja</link><pubDate>Fri, 02 Jan 2004 18:00:00 GMT</pubDate></item>
+            <item><title>Dato sin fecha</title><link>https://agenda.example/sin-fecha</link></item>
+            <item><title>Protegido: Nota no pública</title><link>https://agenda.example/protegida</link><pubDate>${date}</pubDate></item>
+          </channel></rss>`,
+          { headers: { "content-type": "application/rss+xml" } },
+        )
+      : new Response(null, { status: 503 }),
+  );
+  const result = await manager.discoverWeekly("música Argentina noticias", 7);
+  assert.equal(result.candidatesScanned, 1);
+  assert.equal(result.stories[0]?.items[0]?.sourceId, source.id);
+  assert.equal(result.stories[0]?.items[0]?.url, "https://agenda.example/festival");
+  assert.equal(result.stories[0]?.items[0]?.topic, "agenda argentina");
+});
+
+test("no redacta borradores automáticos a partir de un titular repetido como resumen", async (context) => {
+  context.mock.method(globalThis, "fetch", async (url: string | URL) =>
+    String(url).startsWith("https://news.google.com/")
+      ? new Response(
+          `<rss><channel><item><title>La banda confirmó su próxima gira nacional - Diario</title><link>https://news.google.com/rss/articles/t1?oc=5</link><pubDate>${new Date().toUTCString()}</pubDate><source>Diario</source><description>La banda confirmó su próxima gira nacional &amp;nbsp;&amp;nbsp; Diario</description></item></channel></rss>`,
+        )
+      : new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: { parts: [{ text: '{"stories":[{"itemIndexes":[0],"relevanceScore":90,"reason":"Gira"}]}' }] },
+              },
+            ],
+          }),
+        ),
+  );
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  context.after(() => {
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  });
+  const store = Object.assign(new MemoryNewsStore(), {
+    beginWeeklyRun: async () => ({ claimed: true, existing: [] }),
+    completeWeeklyRun: async () => {},
+    saveWeeklyRunProgress: async () => {},
+    failWeeklyRun: async () => {},
+    weeklyRunHistory: async () => [],
+  });
+  const manager = new AiNewsManager(store);
+  const result = await manager.runDailyStoryDraft(async () => assert.fail("no debe redactar"));
+  assert.equal(result.reason, "no-fresh-story");
+  assert.equal(store.items[0]?.summary, "");
+});

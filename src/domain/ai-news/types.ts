@@ -19,6 +19,7 @@ const sourceSchema = z.object({
   titlePattern: z.string().max(500).optional(),
   linkPattern: z.string().max(500).optional(),
   summaryPattern: z.string().max(500).optional(),
+  datePattern: z.string().max(500).optional(),
   maxItems: z.number().int().min(1).max(30).default(10),
 });
 const validateSourceFormat = (source: z.infer<typeof sourceSchema>, context: z.RefinementCtx) => {

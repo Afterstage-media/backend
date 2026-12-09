@@ -114,6 +114,10 @@ class MongoAiNewsStore implements AiNewsStore {
         .toArray()
     ).map(mongoNewsItemToScrapedItem);
   }
+  async findItemsByUrls(urls: string[]): Promise<ScrapedItem[]> {
+    if (!urls.length) return [];
+    return (await this.items.find({ url: { $in: urls } }).toArray()).map(mongoNewsItemToScrapedItem);
+  }
   async findItemsByIds(ids: string[]): Promise<ScrapedItem[]> {
     if (!ids.length) return [];
     const found = (await this.items.find({ _id: { $in: ids } }).toArray()).map(mongoNewsItemToScrapedItem);
