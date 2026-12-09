@@ -604,7 +604,8 @@ export const createRemoteMcpServer = (
           buildRun: z.string(),
         }),
         frontend: z.object({
-          status: z.enum(["observed", "unknown", "unavailable"]),
+          status: z.enum(["observed", "unknown", "invalid", "unavailable"]),
+          reason: z.string(),
           source: z.string(),
           version: z.string(),
           commit: z.string(),
@@ -629,12 +630,20 @@ export const createRemoteMcpServer = (
       const frontendSource =
         "https://afterstage.ar/version.json (fixed first-party origin; metadata served by active frontend)";
       let frontend: {
-        status: "observed" | "unknown" | "unavailable";
+        status: "observed" | "unknown" | "invalid" | "unavailable";
+        reason: string;
         source: string;
         version: string;
         commit: string;
         buildRun: string;
-      } = { status: "unknown", source: frontendSource, version: "unknown", commit: "unknown", buildRun: "unknown" };
+      } = {
+        status: "unknown",
+        reason: "release_metadata_missing_or_legacy",
+        source: frontendSource,
+        version: "unknown",
+        commit: "unknown",
+        buildRun: "unknown",
+      };
       try {
         const response = await fetch("https://afterstage.ar/version.json", {
           headers: { Accept: "application/json" },
@@ -643,17 +652,39 @@ export const createRemoteMcpServer = (
         });
         if (!response.ok) {
           frontend.status = "unavailable";
+          frontend.reason = response.status === 404 ? "release_file_missing" : `frontend_http_${response.status}`;
         } else {
-          const raw: unknown = await response.json();
-          const metadata = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-          frontend.version = nonEmpty(metadata.version);
-          frontend.commit = nonEmpty(metadata.commit);
-          frontend.buildRun = nonEmpty(metadata.buildRun);
-          if (frontend.version !== "unknown" || frontend.commit !== "unknown" || frontend.buildRun !== "unknown")
-            frontend.status = "observed";
+          let raw: unknown;
+          try {
+            raw = await response.json();
+          } catch {
+            frontend.status = "invalid";
+            frontend.reason = "release_file_is_not_valid_json";
+            raw = undefined;
+          }
+          if (frontend.status !== "invalid") {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              frontend.status = "invalid";
+              frontend.reason = "release_file_must_be_a_json_object";
+            } else {
+              const metadata = raw as Record<string, unknown>;
+              frontend.version = nonEmpty(metadata.version);
+              frontend.commit = nonEmpty(metadata.commit);
+              frontend.buildRun = nonEmpty(metadata.buildRun);
+              const hasIdentity = frontend.version !== "unknown" && frontend.commit !== "unknown";
+              if (hasIdentity && frontend.buildRun !== "unknown") {
+                frontend.status = "observed";
+                frontend.reason = "runtime_release_metadata_served";
+              } else {
+                frontend.status = "unknown";
+                frontend.reason = "release_metadata_missing_or_legacy";
+              }
+            }
+          }
         }
       } catch {
         frontend.status = "unavailable";
+        frontend.reason = "frontend_runtime_metadata_unreachable";
       }
       return textResult({
         checkedAt: new Date().toISOString(),
