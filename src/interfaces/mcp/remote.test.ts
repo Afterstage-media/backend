@@ -22,6 +22,11 @@ test("expone la herramienta de creación con un nombre que describe la operació
     const toolNames = result.tools.map((tool) => tool.name).sort();
     assert.ok(toolNames.includes("crear_nota"));
     assert.ok(toolNames.includes("get_profile"));
+    assert.ok(toolNames.includes("obtener_versiones_deployadas"));
+    const versionTool = result.tools.find((tool) => tool.name === "obtener_versiones_deployadas");
+    assert.equal(versionTool?.annotations?.readOnlyHint, true);
+    assert.match(versionTool?.description ?? "", /no infiere ejecución a partir de tags GitOps/i);
+    assert.ok(versionTool?.outputSchema);
     assert.ok(toolNames.includes("listar_notas"));
     const createTool = result.tools.find((tool) => tool.name === "crear_nota");
     assert.equal(createTool?.title, "Guardar nota redactada por el agente");
