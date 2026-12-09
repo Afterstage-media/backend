@@ -281,7 +281,11 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
       slidePlan: ["Un titular concreto, contexto breve y fuente legible"],
       caption: "El texto acompaña la placa y conserva el dato de origen; no sumar promoción no verificada.",
       voice: "Periodística, cercana, clara y sin exageraciones.",
-      avoid: ["No inventar citas, fechas ni reacciones", "No usar fotos documentales sin autorización", "No rellenar con una llamada genérica a la acción"],
+      avoid: [
+        "No inventar citas, fechas ni reacciones",
+        "No usar fotos documentales sin autorización",
+        "No rellenar con una llamada genérica a la acción",
+      ],
     },
     editorialSection: "news",
     outputType: "story",

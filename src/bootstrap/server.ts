@@ -24,6 +24,7 @@ const {
   socialSeries,
   instagramTrustedCollaborators,
   aiNews,
+  bugReports,
 } = await createManagers();
 const app = await createApp(
   manager,
@@ -43,6 +44,7 @@ const app = await createApp(
   instagramTrustedCollaborators,
   socialSeries,
   aiNews,
+  bugReports,
 );
 
 app.listen(port, () => log("info", "server_started", { port }));

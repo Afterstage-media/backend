@@ -282,7 +282,8 @@ export class ContentManager {
     for (const field of template.fields) {
       const value = values[field.key]?.trim() ?? "";
       if (field.required && !value) throw new Error(`Completá el campo «${field.label}» de la plantilla`);
-      if (value.length > field.maxLength) throw new Error(`El campo «${field.label}» supera ${field.maxLength} caracteres`);
+      if (value.length > field.maxLength)
+        throw new Error(`El campo «${field.label}» supera ${field.maxLength} caracteres`);
       data[field.key] = value;
     }
     if (!data[slide.titleField] || (slide.bodyField && !data[slide.bodyField]))

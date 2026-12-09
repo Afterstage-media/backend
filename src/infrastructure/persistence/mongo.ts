@@ -72,6 +72,8 @@ import type { PlatformRepository } from "./platform-store.js";
 import { MongoSocialTemplateStore } from "./social-templates.js";
 import { MongoSocialSeriesStore } from "./social-series.js";
 import { AiNewsManager, type AiNewsStore } from "../../application/ai-news-manager.js";
+import { MongoBugReportStore } from "./mongo-bug-reports.js";
+import { BugReportManager } from "../../application/bug-report-manager.js";
 import type { NewsSource, ScrapedItem } from "../../domain/ai-news/types.js";
 import { mongoNewsItemToScrapedItem } from "./mongo-news-mapper.js";
 
@@ -973,6 +975,7 @@ export type MongoPersistence = {
   socialSeries: MongoSocialSeriesStore;
   instagramTrustedCollaborators: MongoInstagramTrustedCollaboratorStore;
   aiNews: MongoAiNewsStore;
+  bugReports: MongoBugReportStore;
 };
 
 export const createMongoPersistence = async (): Promise<MongoPersistence | undefined> => {
@@ -1015,6 +1018,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     db.collection<MongoRecord>("ai_news_items"),
     db.collection<MongoRecord>("ai_news_weekly_automation"),
   );
+  const bugReports = new MongoBugReportStore(db.collection("bug_reports"));
   await Promise.all([
     content.init(),
     press.init(),
@@ -1031,6 +1035,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     socialSeries.init(),
     instagramTrustedCollaborators.init(),
     aiNews.init(),
+    bugReports.init(),
   ]);
   await instagramTrustedCollaborators.seedDefaultsOnce(["carlamagnolph", "fede.markoo.ph", "carrjmok"]);
   return {
@@ -1048,6 +1053,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     socialSeries,
     instagramTrustedCollaborators,
     aiNews,
+    bugReports,
     mediaAssets,
     platform,
   };
@@ -1080,5 +1086,6 @@ export const createManagers = async () => {
     editorialVoice: persistence?.editorialVoice,
     mail: persistence?.mail,
     aiNews: persistence ? new AiNewsManager(persistence.aiNews) : undefined,
+    bugReports: persistence ? new BugReportManager(persistence.bugReports) : undefined,
   };
 };

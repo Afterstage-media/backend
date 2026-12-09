@@ -364,7 +364,6 @@ test("el paquete usa los IDs seleccionados aunque otra búsqueda cambie el tema"
   assert.equal(generate.mock.callCount(), 1);
 });
 
-
 test("la pauta semanal propone borradores los lunes, miércoles y viernes en Buenos Aires", () => {
   const cases = [
     ["2026-12-07T12:00:00.000Z", true],
