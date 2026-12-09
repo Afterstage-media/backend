@@ -440,6 +440,7 @@ const toolScopes: Record<string, readonly McpScope[]> = {
   listar_reportes_bug_admin: ["bug_reports:admin"],
   resolver_reporte_bug: ["bug_reports:admin"],
   recompartir_nota_instagram: ["instagram:publish"],
+  publicar_nota_instagram: ["instagram:publish"],
   crear_carrusel_instagram: ["notes:write"],
   crear_grafica_tipografica_instagram: ["notes:write"],
   buscar_fotos_instagram: ["notes:read"],
@@ -2072,6 +2073,28 @@ export const createRemoteMcpServer = (
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
       const note = await manager.createAgentNote(input, actor.userId);
       return textResult({ ...publicNote(note), createdBy: actor.userId });
+    },
+  );
+
+  registerTool(
+    "publicar_nota_instagram",
+    {
+      title: "Publicar ahora en Instagram por decisión del administrador",
+      description:
+        "Publica una única nota aprobada o fallida destinada solo a Instagram. Usá esta acción únicamente si un administrador ordenó publicar esa pieza específica. No modifica la revisión de derechos ni habilita reintentos automáticos con esa excepción.",
+      inputSchema: {
+        id: z.string().trim().min(1).max(180),
+        confirmManualPublication: z.literal(true),
+      },
+      outputSchema: noteOutputSchema,
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
+    },
+    async ({ id }, extra) => {
+      const actor = authFromExtra(extra, "instagram:publish", ["admin"]);
+      log("info", "instagram_manual_publish", { contentId: id, actorId: actor.userId, assetReviewUnchanged: true });
+      const note = await manager.publishInstagramOnAdminDecision(id);
+      return textResult({ ...publicNote(note), updatedBy: actor.userId });
     },
   );
 
