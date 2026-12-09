@@ -315,3 +315,9 @@ npm run build
 ```
 
 Antes de una publicación real: probá **Simular publicación**, verificá que las imágenes sean públicas, usá una cuenta de prueba de Meta y confirmá el contenido en el panel de Meta Business.
+
+### Imágenes de prensa en borradores del radar
+
+El radar de feed detecta el enlace oficial de material de prensa en los comunicados de CZ y lo guarda en las notas internas del borrador. La detección funciona sin credenciales y no cambia aprobación, programación ni publicación.
+
+Para resolver automáticamente un afiche o tapa desde una carpeta pública de prensa, configurar `EDITORIAL_PRESS_DRIVE_API_KEY` como secreto del backend: una clave separada habilitada **solo** para Google Drive API. No necesita acceso a un Drive personal. La búsqueda se restringe a imágenes dentro de la carpeta enlazada por el comunicado. Si hay varias coincidencias, faltan datos o la carpeta no se puede leer, se conserva el enlace al kit para revisión. Para descargar y componer una imagen, además debe constar un crédito en la descripción del archivo y una política `EDITORIAL_PRESS_IMAGE_POLICIES_JSON` que cubra el uso y adaptación (origen `czcomunicacion.com`, imágenes `drive.google.com`, usos `instagram` y `adaptation`, con evidencia real de autorización). No activar una política por el solo hecho de que la carpeta sea pública.

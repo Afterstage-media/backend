@@ -842,8 +842,13 @@ export const createRemoteMcpServer = (
       const existing = await manager.store.findByIdempotencyKey(key);
       if (existing) return response(existing, true);
       const news = await aiNews!.prepareSelectedFeedDraft(query, ids, instructions);
-      const notes =
-        "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.";
+      const notes = [
+        "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.",
+        news.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + news.suggestedImageUrl : "",
+        news.pressKitUrl ? "Material de prensa original: " + news.pressKitUrl : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
       const template = news.photo ? await templates.findBySlug("noticia-musical") : undefined;
       const values: Record<string, string> = {
         headline: news.title,
