@@ -345,11 +345,12 @@ test("conserva eventos date-only hasta su día civil y excluye eventos vencidos"
   const manager = new ContentManager(new ContentStore(directory));
   const today = new Date();
   const civilDay = today.toISOString().slice(0, 10);
-  const previousDay = new Date(today.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const previousDay = new Date(today.getTime() - 48 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const civil = await press.createEvent({
     name: "Fecha civil",
     genres: ["Rock"],
     dates: [`${civilDay}T00:00:00.000Z`],
+    datePrecision: "civil",
   });
   const timed = await press.createEvent({
     name: "Evento con hora",

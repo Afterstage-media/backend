@@ -1141,7 +1141,9 @@ export const createRemoteMcpServer = (
               .includes(normalized)
           )
             return false;
-          const isCivilDate = (date: string) => /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(date);
+          const isCivilDate = (date: string) =>
+            /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(date) &&
+            (event.datePrecision === "civil" || event.datePrecision === undefined);
           const toComparableMs = (date: string) => {
             const parsed = Date.parse(date);
             if (!Number.isFinite(parsed) || !isCivilDate(date)) return parsed;
@@ -1171,7 +1173,8 @@ export const createRemoteMcpServer = (
             .filter((date): date is string => Boolean(date))
             .some(isCivilDate);
           const isDiscreteSchedule = (event.dates ?? []).length > 1 || hasCivilSchedule;
-          if (eventScheduleExpired(event, Date.now())) return false;
+          const hasExplicitRange = fromMs !== undefined || toMs !== undefined;
+          if (!hasExplicitRange && status !== "covered" && eventScheduleExpired(event, Date.now())) return false;
           if (isDiscreteSchedule) {
             if (
               fromMs !== undefined &&

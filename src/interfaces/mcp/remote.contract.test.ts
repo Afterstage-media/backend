@@ -645,6 +645,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       name: "Fecha civil MCP",
       genres: ["Rock"],
       dates: ["2099-12-12T00:00:00.000Z"],
+      datePrecision: "civil",
     });
     const civilDateMatch = await client.callTool({
       name: "listar_agenda",
@@ -657,6 +658,28 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.equal(
       (civilDateMatch.structuredContent as { events: Array<{ id: string }> }).events.some(
         ({ id }) => id === civilDateEvent.id,
+      ),
+      true,
+    );
+    const archivedCoveredEvent = await press.createEvent({
+      name: "Cobertura histórica",
+      genres: ["Rock"],
+      startsAt: "2025-12-12T00:30:00.000Z",
+      datePrecision: "instant",
+    });
+    await press.updateEvent(archivedCoveredEvent.id, { status: "covered" });
+    const historicalRange = await client.callTool({
+      name: "listar_agenda",
+      arguments: {
+        status: "covered",
+        from: "2025-12-12T00:00:00.000Z",
+        to: "2025-12-13T00:00:00.000Z",
+        query: "Cobertura histórica",
+      },
+    });
+    assert.equal(
+      (historicalRange.structuredContent as { events: Array<{ id: string }> }).events.some(
+        ({ id }) => id === archivedCoveredEvent.id,
       ),
       true,
     );
