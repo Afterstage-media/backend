@@ -1837,6 +1837,40 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "listar_reportes_bug_admin",
+    {
+      title: "Revisar reportes de errores (admin)",
+      description: "Lista reportes enviados por los usuarios para triage. Solo disponible para administradores.",
+      inputSchema: { status: z.enum(["OPEN", "RESOLVED", "ALL"]).default("OPEN"), limit: z.number().int().min(1).max(50).default(20) },
+      outputSchema: z.object({ reports: z.array(z.unknown()) }),
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }] },
+    },
+    async ({ status, limit }, extra) => {
+      authFromExtra(extra, "bug_reports:admin", ["admin"]);
+      if (!bugReports) bugReportsUnavailable();
+      return textResult({ reports: await bugReports!.listAll(status, limit) });
+    },
+  );
+
+  registerTool(
+    "resolver_reporte_bug",
+    {
+      title: "Marcar un reporte como resuelto (admin)",
+      description: "Cierra un reporte interno de Afterstage. No envía comunicaciones externas.",
+      inputSchema: { reportId: z.string().uuid() },
+      outputSchema: z.object({ report: z.unknown().nullable() }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }] },
+    },
+    async ({ reportId }, extra) => {
+      authFromExtra(extra, "bug_reports:admin", ["admin"]);
+      if (!bugReports) bugReportsUnavailable();
+      return textResult({ report: (await bugReports!.resolve(reportId)) ?? null });
+    },
+  );
+
+  registerTool(
     "crear_nota",
     {
       title: "Guardar nota redactada por el agente",
