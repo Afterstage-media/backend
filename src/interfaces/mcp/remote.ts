@@ -404,6 +404,7 @@ const readMailRoles = ["admin", "editor"] as const;
 const writeMailRoles = ["admin", "editor"] as const;
 const replyMailRoles = ["admin", "editor", "press", "community"] as const;
 const toolScopes: Record<string, readonly McpScope[]> = {
+  obtener_versiones_deployadas: ["notes:read"],
   get_profile: ["notes:read"],
   obtener_nota: ["notes:read"],
   listar_notas: ["notes:read"],
@@ -585,6 +586,92 @@ export const createRemoteMcpServer = (
     };
     return server.registerTool(name, config, tracedCallback as ToolCallback<InputArgs>);
   };
+
+  registerTool(
+    "obtener_versiones_deployadas",
+    {
+      title: "Consultar versiones desplegadas",
+      description:
+        "Consulta identidades de release observables del backend que atiende este MCP y del frontend servido en el origen fijo de Afterstage. No infiere ejecución a partir de tags GitOps; devuelve unknown si falta evidencia runtime.",
+      inputSchema: {},
+      outputSchema: z.object({
+        checkedAt: z.string().datetime(),
+        backend: z.object({
+          status: z.enum(["observed", "unknown"]),
+          source: z.string(),
+          version: z.string(),
+          commit: z.string(),
+          buildRun: z.string(),
+        }),
+        frontend: z.object({
+          status: z.enum(["observed", "unknown", "unavailable"]),
+          source: z.string(),
+          version: z.string(),
+          commit: z.string(),
+          buildRun: z.string(),
+        }),
+        ci: z.object({ status: z.enum(["unknown"]), source: z.string(), buildRun: z.string() }),
+        configuration: z.object({ status: z.enum(["unknown"]), source: z.string(), note: z.string() }),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+    },
+    async (_input, extra) => {
+      authFromExtra(extra, "notes:read", readNotesRoles);
+      const nonEmpty = (value: unknown) =>
+        typeof value === "string" && /^[A-Za-z0-9._:-]{1,120}$/.test(value) ? value : "unknown";
+      const version = nonEmpty(process.env.AFTERSTAGE_RELEASE_VERSION);
+      const commit = nonEmpty(process.env.AFTERSTAGE_RELEASE_SHA);
+      const buildRun = nonEmpty(process.env.AFTERSTAGE_BUILD_RUN);
+      const backendObserved = version !== "unknown" || commit !== "unknown" || buildRun !== "unknown";
+      const source =
+        "backend process environment baked into the running container; metadata not configured means unknown";
+      const frontendSource =
+        "https://afterstage.ar/version.json (fixed first-party origin; metadata served by active frontend)";
+      let frontend: {
+        status: "observed" | "unknown" | "unavailable";
+        source: string;
+        version: string;
+        commit: string;
+        buildRun: string;
+      } = { status: "unknown", source: frontendSource, version: "unknown", commit: "unknown", buildRun: "unknown" };
+      try {
+        const response = await fetch("https://afterstage.ar/version.json", {
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(2500),
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          frontend.status = "unavailable";
+        } else {
+          const raw: unknown = await response.json();
+          const metadata = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+          frontend.version = nonEmpty(metadata.version);
+          frontend.commit = nonEmpty(metadata.commit);
+          frontend.buildRun = nonEmpty(metadata.buildRun);
+          if (frontend.version !== "unknown" || frontend.commit !== "unknown" || frontend.buildRun !== "unknown")
+            frontend.status = "observed";
+        }
+      } catch {
+        frontend.status = "unavailable";
+      }
+      return textResult({
+        checkedAt: new Date().toISOString(),
+        backend: { status: backendObserved ? "observed" : "unknown", source, version, commit, buildRun },
+        frontend,
+        ci: {
+          status: "unknown",
+          source: "No live CI-run status endpoint is configured; a source commit does not prove a successful/current run.",
+          buildRun: "unknown",
+        },
+        configuration: {
+          status: "unknown",
+          source: "Kubernetes ConfigMap/Secret revisions are not exposed by the running process and are not queried.",
+          note: "Secret values, hashes, and revisions are intentionally not read or returned.",
+        },
+      });
+    },
+  );
 
   registerTool(
     "get_profile",
