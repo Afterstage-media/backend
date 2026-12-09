@@ -14,9 +14,30 @@ export class MongoBugReportStore implements BugReportStore {
     await this.collection.insertOne({ _id: report.id, ...report });
   }
 
+  private fromDocument(document: BugReportDocument): BugReport {
+    const { _id, ...report } = document;
+    return { ...report, id: _id } as unknown as BugReport;
+  }
+
   async listForReporter(reporterId: string, status: "OPEN" | "RESOLVED" | "ALL" = "OPEN", limit = 20) {
     const query = { reporterId, ...(status === "ALL" ? {} : { status }) };
     const documents = await this.collection.find(query).sort({ createdAt: -1 }).limit(limit).toArray();
-    return documents.map(({ _id, ...report }) => ({ ...report, id: _id }) as unknown as BugReport);
+    return documents.map((document) => this.fromDocument(document));
+  }
+
+  async listAll(status: "OPEN" | "RESOLVED" | "ALL" = "OPEN", limit = 20) {
+    const query = status === "ALL" ? {} : { status };
+    const documents = await this.collection.find(query).sort({ createdAt: -1 }).limit(limit).toArray();
+    return documents.map((document) => this.fromDocument(document));
+  }
+
+  async resolve(reportId: string) {
+    const resolvedAt = new Date().toISOString();
+    const document = await this.collection.findOneAndUpdate(
+      { _id: reportId, status: "OPEN" },
+      { $set: { status: "RESOLVED", resolvedAt } },
+      { returnDocument: "after" },
+    );
+    return document ? this.fromDocument(document) : undefined;
   }
 }
