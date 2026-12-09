@@ -10,6 +10,7 @@ import {
 } from "../domain/ai-news/types.js";
 import { aiAnalysisSchema, aiCopySchema, aiWeeklyDigestSchema } from "../domain/ai-news/types.js";
 import { GeminiClient } from "../infrastructure/integrations/gemini.js";
+import { findEditorialPressImage, type EditorialPressImage } from "./editorial-press-images.js";
 
 export const aiNewsEditorialGuidance = [
   "Escribí para un medio argentino de música, en español rioplatense natural: cercano, claro y periodístico, sin voz de comunicado ni lunfardo forzado.",
@@ -227,6 +228,8 @@ export class AiNewsManager {
       tags: string[];
       source: string;
       sourceLabel: string;
+      photo: EditorialPressImage | null;
+      imageStatus: "press-image-attached-rights-pending" | "awaiting-cleared-press-image";
       idempotencyKey: string;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
@@ -281,6 +284,7 @@ export class AiNewsManager {
           .map((item) => `${item.sourceName}: ${item.url}`)
           .join("; ")
           .slice(0, 500);
+        const photo = await findEditorialPressImage(freshItems, copy.articleTitle);
         const note = await createDraft({
           title: copy.articleTitle,
           summary: copy.articleSummary,
@@ -291,6 +295,8 @@ export class AiNewsManager {
           tags: ["música", "automatización semanal"],
           source: sources,
           sourceLabel,
+          photo,
+          imageStatus: photo ? "press-image-attached-rights-pending" : "awaiting-cleared-press-image",
           idempotencyKey: `weekly-news:${dateKey}`,
         });
         drafts.push(note);

@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import type { ContentItem } from "../../domain/content/types.js";
 import type { SocialTemplate } from "../../domain/content/social-template.js";
+import type { EditorialPressImage } from "./editorial-press-image.js";
 
 const xml = (value: string) =>
   value.replace(
@@ -61,7 +62,12 @@ const readBounded = async (response: Response, maxBytes: number) => {
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 };
 
-export type RenderedTemplateAsset = { buffer: Buffer; altText: string; credit: string };
+export type RenderedTemplateAsset = {
+  buffer: Buffer;
+  altText: string;
+  credit: string;
+  photoRights?: EditorialPressImage["photoRights"];
+};
 
 export class SocialTemplateRenderer {
   async render(template: SocialTemplate, item: ContentItem, data: Record<string, string>) {
@@ -119,4 +125,34 @@ export class SocialTemplateRenderer {
     }
     return assets;
   }
+  async renderEditorialPressPoster(
+    headline: string,
+    context: string,
+    photo: EditorialPressImage,
+  ): Promise<RenderedTemplateAsset[]> {
+    const width = 1080;
+    const height = 1350;
+    const headerHeight = 320;
+    const fitted = await sharp(photo.buffer)
+      .rotate()
+      .resize(width, height - headerHeight - 12, { fit: "inside" })
+      .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
+      .toBuffer({ resolveWithObject: true });
+    const left = Math.round((width - fitted.info.width) / 2);
+    const top = headerHeight + Math.round((height - headerHeight - fitted.info.height) / 2);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#f2efe8"/><text x="72" y="112" font-family="Arial,sans-serif" font-size="66" font-weight="900" letter-spacing="-2" fill="#17171b">AFTER</text><text x="72" y="192" font-family="Arial,sans-serif" font-size="66" font-weight="900" letter-spacing="-2" fill="#17171b">STAGE</text><text x="283" y="192" font-family="Arial,sans-serif" font-size="76" font-weight="900" fill="#7b35ff">.</text><text x="530" y="78" font-family="Arial,sans-serif" font-size="22" font-weight="700" letter-spacing="4" fill="#7b35ff">AGENDA MUSICAL</text>${svgText(headline, 530, 130, 36, 42, "#17171b", 800, 24, 3)}${svgText(context, 530, 264, 22, 29, "#49464d", 500, 40, 2)}<path d="M72 302h936" stroke="#7b35ff" stroke-width="7"/></svg>`;
+    const buffer = await sharp(Buffer.from(svg))
+      .composite([{ input: fitted.data, left, top }])
+      .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+    return [
+      {
+        buffer,
+        altText: photo.altText,
+        credit: photo.credit,
+        photoRights: photo.photoRights,
+      },
+    ];
+  }
+
 }

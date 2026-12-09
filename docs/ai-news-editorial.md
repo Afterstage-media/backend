@@ -21,3 +21,27 @@
 La novedad debe ser correcta antes de ser atractiva: contrastá cada dato con la fuente, mostrá la atribución, distinguí hechos de conversiones editoriales y evitá afirmar disponibilidad regional cuando la fuente no la especifica. El tono cercano no autoriza a sumar opinión, urgencia, contexto inventado ni promesas.
 
 Meta explica que compartir es una de varias señales que sus sistemas consideran y que no hay una sola predicción que determine el valor de una publicación. También dice que el contenido original puede entrar en recomendaciones y que el clickbait o el engagement bait pueden quedar fuera. Por eso esta guía busca utilidad y enfoque propio, sin garantizar viralidad.
+
+
+## Imagen de prensa para borradores de Instagram
+
+Los borradores automáticos solo pueden adjuntar una imagen cuando existe una política explícita de AfterStage en `EDITORIAL_PRESS_IMAGE_POLICIES_JSON`. La política enumera hosts exactos de las páginas y medios que el equipo ya autorizó, licencia/versión, URL de términos o permiso y usos permitidos. No se interpreta el nombre del medio ni un dominio como autorización por sí solos. La página fuente debe exponer `og:image` y un `og:image:credit`; tanto su host como el host de la imagen deben estar incluidos. Se limita la descarga a HTTPS público, sin redirecciones, con tamaños y formatos acotados.
+
+La política debe ser configurada por el equipo solo después de verificar la licencia o permiso real. Ejemplo de forma (usar únicamente datos reales; este dominio es ficticio):
+
+```json
+[
+  {
+    "sourceHosts": ["press.example"],
+    "imageHosts": ["press.example", "images.press.example"],
+    "license": "Permiso escrito para uso de prensa",
+    "licenseVersion": "2026-01",
+    "licenseUrl": "https://press.example/press-terms",
+    "permissionType": "written_permission",
+    "termsUrl": "https://press.example/press-terms",
+    "allowedUses": ["instagram"]
+  }
+]
+```
+
+La imagen original se conserva completa dentro de una placa 4:5: cabecera marfil con AFTER / STAGE. violeta, «AGENDA MUSICAL», contexto breve y un acento violeta fino. No se recorta ni se pinta sobre la imagen. El crédito y las URLs de origen/licencia quedan en el registro y en los metadatos del recurso, nunca como línea sobre la imagen. La revisión de derechos/autenticidad del recurso permanece pendiente y sigue siendo obligatoria antes de publicar. Si no hay una fuente configurada con crédito, el sistema guarda el texto como borrador con visual pendiente y no genera una placa genérica.
