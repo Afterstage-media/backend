@@ -139,5 +139,5 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
 test("solo administradores pueden autorizar la gestión global de reportes", () => {
   assert.deepEqual(mcpScopeRoles["bug_reports:admin"], ["admin"]);
   assert.equal(mcpScopeRoles["bug_reports:read"].includes("editor"), true);
-  assert.equal(mcpScopeRoles["bug_reports:admin"].includes("editor" as never), false);
+  assert.equal((mcpScopeRoles["bug_reports:admin"] as readonly string[]).includes("editor"), false);
 });
