@@ -110,7 +110,137 @@ const readBounded = async (response: Response, maxBytes: number) => {
 const parseDomainSet = (values: string[]) =>
   new Set(values.map((value) => value.toLowerCase().replace(/^\.+|\.$/g, "")));
 
-export async function findEditorialPressImage(
+const czRelease = (url: URL) =>
+  url.origin === "https://czcomunicacion.com" && /^\/comunicados\/[a-z0-9-]+\/?$/.test(url.pathname);
+
+const driveId = /^[A-Za-z0-9_-]{10,100}$/;
+const pressLink = /\b(?:material|kit|dossier)\s+de\s+prensa\b|\b(?:fotos?|afiches?)\s+oficiales\b/i;
+
+export function getCzPressKit(html: string): URL | null {
+  const body = /<div\b[^>]*\bitemprop\s*=\s*["']articleBody["'][^>]*>/i.exec(html);
+  if (!body) return null;
+  const rest = html.slice(body.index + body[0].length);
+  let depth = 1;
+  let article = "";
+  for (const tag of rest.matchAll(/<\/?div\b[^>]*>/gi)) {
+    depth += tag[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) {
+      article = rest.slice(0, tag.index);
+      break;
+    }
+  }
+  const links = new Map<string, URL>();
+  for (const match of article.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    if (!pressLink.test(decodeAttribute((match[2] ?? "").replace(/<[^>]+>/g, " ")).replace(/(?:&nbsp;|\s)+/gi, " ")))
+      continue;
+    try {
+      const url = new URL(decodeAttribute(match[1] ?? ""));
+      const id = /^\/drive\/folders\/([^/]+)\/?$/.exec(url.pathname)?.[1];
+      if (url.origin !== "https://drive.google.com" || url.username || url.password || !id || !driveId.test(id))
+        continue;
+      url.searchParams.delete("usp");
+      const resourceKey = url.searchParams.get("resourcekey");
+      url.search = "";
+      if (resourceKey && /^[A-Za-z0-9_-]{1,150}$/.test(resourceKey)) url.searchParams.set("resourcekey", resourceKey);
+      url.hash = "";
+      links.set(id, url);
+    } catch {}
+  }
+  // Never guess between two different press folders.
+  return links.size === 1 ? (links.values().next().value ?? null) : null;
+}
+
+const driveFileSchema = z.object({
+  id: z.string().regex(driveId),
+  name: z.string().max(300),
+  description: z.string().max(4000).optional(),
+  resourceKey: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,150}$/)
+    .optional(),
+  mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+});
+type DriveImage = z.infer<typeof driveFileSchema>;
+const titleTokens = (value: string) =>
+  new Set(
+    value
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .match(/[a-z0-9]{3,}/g) ?? [],
+  );
+const specificWord = (word: string) =>
+  !/^(?:anuncio|presenta|nuevo|nueva|oficial|oficiales|afiche|poster|flyer|portada|tapa|prensa|argentina|gira|tour|foto|imagen|jpg|jpeg|png|webp|vertical|horizontal|final|comunicacion|del|las|los|para|por|una|con|sus|show|shows|nacional|festival|lineup|grilla)$/.test(
+    word,
+  ) && !/^\d+$/.test(word);
+export function selectCzPressImage(
+  files: DriveImage[],
+  releaseTitle: string,
+  draftTitle: string,
+): DriveImage | undefined {
+  const release = titleTokens(releaseTitle);
+  const draft = titleTokens(draftTitle);
+  const headlineYears = [...new Set([...release, ...draft])].filter((word) => /^20\d{2}$/.test(word));
+  const relevantFiles = files.filter((file) => {
+    const words = titleTokens(file.name);
+    const namedArtwork = [...words].some((word) =>
+      /^(afiche|poster|flyer|portada|tapa|grilla|lineup|artwork)$/.test(word),
+    );
+    if (!namedArtwork) return false;
+    if ([...words].some((word) => /^20\d{2}$/.test(word) && headlineYears.length && !headlineYears.includes(word)))
+      return false;
+    const nameWords = [...words].filter(specificWord);
+    const fromRelease = nameWords.filter((word) => release.has(word));
+    // Reject local variants, alternate artists and generic labels unless the announcement identifies them.
+    return (
+      fromRelease.length >= 2 && fromRelease.some((word) => draft.has(word)) && fromRelease.length === nameWords.length
+    );
+  });
+  return relevantFiles.length === 1 ? relevantFiles[0] : undefined;
+}
+
+const requestDrive = (fetcher: typeof fetch, url: URL, key: string, resource?: string) =>
+  fetcher(url, {
+    headers: { "X-Goog-Api-Key": key, ...(resource ? { "X-Goog-Drive-Resource-Keys": resource } : {}) },
+    redirect: "error",
+    signal: AbortSignal.timeout(6_000),
+  });
+async function loadDrivePressImage(fetcher: typeof fetch, kit: URL, key: string, item: ScrapedItem, title: string) {
+  const folderId = kit.pathname.split("/").filter(Boolean).at(-1)!;
+  const folderKey = kit.searchParams.get("resourcekey");
+  const list = new URL("https://www.googleapis.com/drive/v3/files");
+  list.search = new URLSearchParams({
+    q: `'${folderId}' in parents and trashed = false and (mimeType = 'image/jpeg' or mimeType = 'image/png' or mimeType = 'image/webp')`,
+    fields: "nextPageToken,incompleteSearch,files(id,name,description,resourceKey,mimeType)",
+    pageSize: "35",
+  }).toString();
+  const response = await requestDrive(fetcher, list, key, folderKey ? `${folderId}/${folderKey}` : undefined);
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return null;
+  const result = z
+    .object({
+      nextPageToken: z.string().optional(),
+      incompleteSearch: z.boolean().optional(),
+      files: z.array(z.unknown()).max(35),
+    })
+    .safeParse(JSON.parse((await readBounded(response, 110_000)).toString("utf8")));
+  if (!result.success || result.data.nextPageToken || result.data.incompleteSearch) return null;
+  const files = result.data.files.map((file) => driveFileSchema.safeParse(file));
+  const selected = selectCzPressImage(
+    files.flatMap((file) => (file.success ? [file.data] : [])),
+    item.title,
+    title,
+  );
+  if (!selected) return null;
+  const imageUrl =
+    `https://drive.google.com/file/d/${selected.id}/view` +
+    (selected.resourceKey ? `?resourcekey=${selected.resourceKey}` : "");
+  const credit = /^\s*(?:cr[eé]ditos?|credit|fotograf[ií]a|arte)\s*:\s*([^\r\n]{2,180})/im
+    .exec(selected.description ?? "")?.[1]
+    ?.trim();
+  return { imageUrl, credit, selected };
+}
+
+export async function discoverEditorialPressVisual(
   items: ScrapedItem[],
   title: string,
   options: {
@@ -118,19 +248,21 @@ export async function findEditorialPressImage(
     fetcher?: typeof fetch;
     verifyPublicUrl?: (url: string) => Promise<void>;
     now?: () => Date;
+    driveKey?: string;
   } = {},
-): Promise<EditorialPressImage | null> {
+): Promise<{ photo: EditorialPressImage | null; pressKitUrl?: string; suggestedImageUrl?: string }> {
   const policies = options.policies ?? editorialPressImagePolicies();
-  if (!policies.length) return null;
+  const driveKey = options.driveKey ?? process.env.EDITORIAL_PRESS_DRIVE_API_KEY;
+  const pending: { photo: null; pressKitUrl?: string; suggestedImageUrl?: string } = { photo: null };
   const fetcher = options.fetcher ?? fetch;
   const verifyPublicUrl = options.verifyPublicUrl ?? assertEditorialPublicUrl;
-  for (const item of items) {
+  for (const item of items.slice(0, 6)) {
     try {
       const pageUrl = new URL(item.url);
       const policy = policies.find((candidate) =>
         parseDomainSet(candidate.sourceHosts).has(pageUrl.hostname.toLowerCase()),
       );
-      if (!policy) continue;
+      if (!policy && !czRelease(pageUrl)) continue;
       await verifyPublicUrl(pageUrl.href);
       const page = await fetcher(pageUrl.href, {
         headers: { "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)", Accept: "text/html" },
@@ -141,21 +273,39 @@ export async function findEditorialPressImage(
       const pageLength = Number(page.headers.get("content-length") ?? 0);
       if (!page.ok || pageType !== "text/html" || pageLength > 1_500_000) continue;
       const html = (await readBounded(page, 1_500_000)).toString("utf8");
-      const rawImageUrl = metaContent(html, "og:image");
-      const credit = metaContent(html, "og:image:credit");
+      const kit = czRelease(pageUrl) ? getCzPressKit(html) : null;
+      if (kit) {
+        pending.pressKitUrl ??= kit.href;
+        if (!driveKey) continue;
+      }
+      const drive = kit && driveKey ? await loadDrivePressImage(fetcher, kit, driveKey, item, title) : null;
+      if (drive) pending.suggestedImageUrl ??= drive.imageUrl;
+      if (kit && !drive) continue;
+      if (!policy) continue;
+      const rawImageUrl = drive?.imageUrl || metaContent(html, "og:image");
+      const credit = drive ? drive.credit : metaContent(html, "og:image:credit");
       if (!rawImageUrl || !credit) continue;
       const imageUrl = new URL(rawImageUrl, pageUrl).href;
       const imageHost = new URL(imageUrl).hostname.toLowerCase();
       if (!parseDomainSet(policy.imageHosts).has(imageHost)) continue;
+      if (drive && !policy.allowedUses.includes("adaptation")) continue;
       await verifyPublicUrl(imageUrl);
-      const image = await fetcher(imageUrl, {
-        headers: {
-          "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)",
-          Accept: "image/jpeg,image/png,image/webp",
-        },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-      });
+      const image =
+        drive && driveKey
+          ? await requestDrive(
+              fetcher,
+              new URL(`https://www.googleapis.com/drive/v3/files/${drive.selected.id}?alt=media`),
+              driveKey,
+              drive.selected.resourceKey ? `${drive.selected.id}/${drive.selected.resourceKey}` : undefined,
+            )
+          : await fetcher(imageUrl, {
+              headers: {
+                "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)",
+                Accept: "image/jpeg,image/png,image/webp",
+              },
+              redirect: "error",
+              signal: AbortSignal.timeout(10_000),
+            });
       const mime = (image.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const length = Number(image.headers.get("content-length") ?? 0);
       if (!image.ok || !["image/jpeg", "image/png", "image/webp"].includes(mime) || length > 8 * 1024 * 1024) continue;
@@ -168,7 +318,7 @@ export async function findEditorialPressImage(
         (metadata.pages ?? 1) > 1
       )
         continue;
-      const altText = metaContent(html, "og:image:alt") || `Imagen de prensa vinculada a: ${item.title}`;
+      const altText = (!drive && metaContent(html, "og:image:alt")) || `Imagen de prensa vinculada a: ${item.title}`;
       const photoRights = photoRightsSchema.parse({
         sourceUrl: imageUrl,
         creator: credit.slice(0, 180),
@@ -184,10 +334,19 @@ export async function findEditorialPressImage(
         contextType: "artist_or_subject",
         documentaryPhotograph: false,
       });
-      return { buffer, sourcePageUrl: pageUrl.href, imageUrl, altText: altText.slice(0, 500), credit, photoRights };
+      return {
+        ...(kit ? { pressKitUrl: kit.href } : {}),
+        photo: { buffer, sourcePageUrl: pageUrl.href, imageUrl, altText: altText.slice(0, 500), credit, photoRights },
+      };
     } catch {
       // An unavailable or malformed source is not a reason to use an unverified image.
     }
   }
-  return null;
+  return pending;
+}
+
+export async function findEditorialPressImage(
+  ...args: Parameters<typeof discoverEditorialPressVisual>
+): Promise<EditorialPressImage | null> {
+  return (await discoverEditorialPressVisual(...args)).photo;
 }

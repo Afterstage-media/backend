@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
-import { findEditorialPressImage, editorialPressImagePolicies } from "./editorial-press-images.js";
+import {
+  discoverEditorialPressVisual,
+  getCzPressKit,
+  selectCzPressImage,
+  findEditorialPressImage,
+  editorialPressImagePolicies,
+} from "./editorial-press-images.js";
 import type { EditorialPressImagePolicy } from "./editorial-press-images.js";
 import type { ScrapedItem } from "../domain/ai-news/types.js";
 
@@ -78,4 +84,119 @@ test("no usa la imagen si la fuente no declara un crédito", async () => {
     verifyPublicUrl: async () => undefined,
   });
   assert.equal(photo, null);
+});
+
+const czItem = {
+  ...item,
+  url: "https://czcomunicacion.com/comunicados/duki-otra-noche-en-argentina",
+  title: "Duki presenta Otra Noche en Argentina: gira 2027",
+};
+const folder = "https://drive.google.com/drive/folders/1zUoEP1vrZ2cLbDKsAUycIyBGkZKHUe8A";
+const kitHtml = `<div itemprop="articleBody"><p><a href="${folder}?usp=sharing"><strong>DESCARGÁ MATERIAL DE PRENSA ACÁ</strong></a></p></div>`;
+const approvedCzPolicy: EditorialPressImagePolicy = {
+  ...policy,
+  sourceHosts: ["czcomunicacion.com"],
+  imageHosts: ["drive.google.com"],
+  allowedUses: ["instagram", "adaptation"],
+};
+const artwork = {
+  id: "duki-tour-poster-id",
+  name: "Afiche Duki Otra Noche Argentina 2027.png",
+  description: "Crédito: Dale Play Live",
+  mimeType: "image/png" as const,
+};
+const czOptions = { verifyPublicUrl: async () => undefined };
+
+test("detecta kit oficial sin políticas ni credenciales, sin descargar nada", async () => {
+  const fetcher: typeof fetch = async (input) => {
+    assert.equal(String(input), czItem.url);
+    return new Response(kitHtml, { headers: { "content-type": "text/html" } });
+  };
+  const visual = await discoverEditorialPressVisual([czItem], czItem.title, {
+    ...czOptions,
+    policies: [],
+    driveKey: "",
+    fetcher,
+  });
+  assert.deepEqual(visual, { photo: null, pressKitUrl: folder });
+});
+
+test("ignora enlaces que no son de prensa, no son de Drive o resultan ambiguos", () => {
+  assert.equal(getCzPressKit(kitHtml.replace("drive.google.com", "drive.google.com.invalid")), null);
+  assert.equal(getCzPressKit(kitHtml.replace("MATERIAL DE PRENSA", "ENTRADAS")), null);
+  assert.equal(getCzPressKit(kitHtml.replace("itemprop", "data-any")), null);
+  assert.equal(getCzPressKit('<div itemprop="articleBody"></div>' + kitHtml), null);
+  assert.equal(
+    getCzPressKit(kitHtml.replace("</div>", kitHtml.replace(/1zUo\w+/, "otro-kit-correcto") + "</div>")),
+    null,
+  );
+});
+
+test("elige el afiche del anuncio, no una foto genérica, otra ciudad ni una edición vieja", () => {
+  const possible = [
+    { ...artwork, name: "Afiche Duki Otra Noche 2024.png" },
+    { ...artwork, name: "Afiche Duki Otra Noche Rosario 2027.png" },
+    { ...artwork, name: "Foto Duki Otra Noche.png" },
+    { ...artwork, name: "Afiche.png" },
+    artwork,
+  ];
+  assert.equal(selectCzPressImage(possible, czItem.title, czItem.title), artwork);
+  assert.equal(
+    selectCzPressImage([artwork, { ...artwork, id: "other-poster-id" }], czItem.title, czItem.title),
+    undefined,
+  );
+});
+
+test("el kit sugiere un enlace, pero no baja el archivo sin permiso de adaptación", async () => {
+  const fetcher: typeof fetch = async (input, init) => {
+    if (String(input) === czItem.url) return new Response(kitHtml, { headers: { "content-type": "text/html" } });
+    const url = new URL(String(input));
+    assert.equal(url.hostname, "www.googleapis.com");
+    assert.equal(url.pathname, "/drive/v3/files");
+    assert.equal(new Headers(init?.headers).get("X-Goog-Api-Key"), "test-only");
+    assert.equal(url.searchParams.has("key"), false);
+    return Response.json({ files: [artwork] });
+  };
+  const visual = await discoverEditorialPressVisual([czItem], czItem.title, {
+    ...czOptions,
+    policies: [{ ...approvedCzPolicy, allowedUses: ["instagram"] }],
+    driveKey: "test-only",
+    fetcher,
+  });
+  assert.deepEqual(visual, {
+    photo: null,
+    pressKitUrl: folder,
+    suggestedImageUrl: "https://drive.google.com/file/d/duki-tour-poster-id/view",
+  });
+});
+
+test("descarga el original con crédito solo con política explícita y conserva evidencia del anuncio", async () => {
+  const bytes = await sharp({ create: { width: 800, height: 600, channels: 3, background: "#8a44ff" } })
+    .png()
+    .toBuffer();
+  const seen: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    seen.push(url.pathname);
+    assert.equal(init?.redirect, "error");
+    if (url.href === czItem.url) return new Response(kitHtml, { headers: { "content-type": "text/html" } });
+    if (url.pathname === "/drive/v3/files") return Response.json({ files: [artwork] });
+    assert.equal(url.hostname, "www.googleapis.com");
+    assert.equal(url.searchParams.get("alt"), "media");
+    return new Response(bytes, { headers: { "content-type": "image/png" } });
+  };
+  const visual = await discoverEditorialPressVisual([czItem], czItem.title, {
+    ...czOptions,
+    policies: [approvedCzPolicy],
+    driveKey: "test-only",
+    fetcher,
+  });
+  assert.equal(visual.pressKitUrl, folder);
+  assert.equal(visual.photo?.credit, "Dale Play Live");
+  assert.equal(visual.photo?.photoRights.evidenceUrl, czItem.url);
+  assert.deepEqual(seen, [
+    "/comunicados/duki-otra-noche-en-argentina",
+    "/drive/v3/files",
+    "/drive/v3/files/duki-tour-poster-id",
+  ]);
 });

@@ -97,9 +97,13 @@ const timer = setInterval(
               const notes = [
                 "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
                 input.photo
-                  ? "Foto de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
-                  : "Visual pendiente: no se halló una imagen de prensa dentro de una fuente habilitada con crédito verificable. No usar un reemplazo genérico.",
-              ].join(" ");
+                  ? "Imagen de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
+                  : "Visual pendiente: no se adjuntó una imagen verificada. No usar un reemplazo genérico.",
+                input.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl : "",
+                input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
               if (input.photo) {
                 const post = await manager.prepareEditorialPressGraphic(
                   template,
