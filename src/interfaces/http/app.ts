@@ -2574,7 +2574,17 @@ export const createApp = async (
       response.status(403).json({ error: "Se requiere el permiso instagram:publish" });
       return;
     }
-    response.json(await manager.publish(String(request.params.id), input.dryRun));
+    if (
+      !input.dryRun &&
+      actor?.roles.includes("admin") &&
+      current.channels.length === 1 &&
+      current.channels[0] === "instagram"
+    ) {
+      await audit(request, "instagram_manual_publish", { contentId: current.id, assetReviewUnchanged: true });
+      response.json(await manager.publishInstagramOnAdminDecision(current.id));
+      return;
+    }
+    response.json(await manager.publish(current.id, input.dryRun));
   });
   app.post("/api/assets/grants", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.configured) {

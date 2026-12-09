@@ -113,6 +113,40 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
   assert.equal(published.status, "published");
 });
 
+test("publica una vez por decisión manual y no inventa una aprobación de la imagen", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-manual-post-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        calls += 1;
+        return { instagram: "manual-remote-id" };
+      },
+    } as unknown as MetaPublisher,
+  );
+  const item = await manager.create({
+    title: "Anuncio editorial de prueba",
+    channels: ["instagram"],
+    assets: [{ id: "art-1", url: "https://afterstage.test/cover.jpg", credit: "Kit de prensa" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+  await manager.update(item.id, { scheduledAt: "2020-01-01T00:00:00.000Z" });
+  await manager.update(item.id, { status: "scheduled" });
+  await manager.publishDue();
+  assert.equal((await manager.required(item.id)).status, "failed");
+  assert.equal(calls, 0);
+  const published = await manager.publishInstagramOnAdminDecision(item.id);
+  assert.equal(published.status, "published");
+  assert.equal(published.remoteIds.instagram, "manual-remote-id");
+  assert.equal(published.assets[0]?.photoRights, undefined);
+  assert.equal((await manager.publishInstagramOnAdminDecision(item.id)).remoteIds.instagram, "manual-remote-id");
+  assert.equal(calls, 1);
+});
+
 test("rechaza foto de archivo si el copy la presenta como un evento actual", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-photo-archive-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

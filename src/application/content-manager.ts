@@ -1372,7 +1372,25 @@ export class ContentManager {
   }
 
   async publish(id: string, dryRun = false): Promise<ContentItem> {
+    return this.publishContent(id, dryRun, false);
+  }
+
+  async publishInstagramOnAdminDecision(id: string): Promise<ContentItem> {
+    return this.publishContent(id, false, true);
+  }
+
+  private async publishContent(id: string, dryRun: boolean, hasAdminDecision: boolean): Promise<ContentItem> {
     const current = await this.required(id);
+    if (hasAdminDecision) {
+      if (current.channels.length !== 1 || current.channels[0] !== "instagram") {
+        throw new Error("La decisión manual admite únicamente piezas destinadas a Instagram");
+      }
+      if (current.status === "published" && current.remoteIds.instagram) return current;
+      if (current.containerId || current.publishedMediaId || current.remoteIds.instagram) {
+        throw new Error("Ya existe un intento de Instagram. Confirmá su resultado antes de volver a enviar");
+      }
+      if (!current.assets.length) throw new Error("Instagram requiere al menos una imagen con URL pública");
+    }
     if (!["approved", "scheduled", "failed"].includes(current.status)) {
       throw new Error("Solo se puede publicar contenido aprobado, programado o fallido");
     }
@@ -1381,10 +1399,12 @@ export class ContentManager {
       current.visualSource === "brand_graphic"
         ? []
         : (current.socialSlides?.map((slide) => slide.source) ?? current.assets);
-    if (
+    const needsReview =
       current.channels.includes("instagram") &&
-      photographs.some((photo) => photo.photoRights?.review.status !== "approved")
-    ) {
+      photographs.some((photo) => photo.photoRights?.review.status !== "approved");
+    const usesAdminDecision =
+      needsReview && hasAdminDecision && !photographs.some((photo) => photo.photoRights?.review.status === "rejected");
+    if (needsReview && !usesAdminDecision) {
       const error = new InstagramPhotoRightsBlockedError();
       if (current.status === "scheduled" || current.status === "failed") {
         await this.store.update(current.id, {
@@ -1429,7 +1449,9 @@ export class ContentManager {
       const attempts = (claimed.attempts ?? 0) + 1;
       const message = (error as Error).message;
       const retryable =
-        !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(message) && attempts < 5;
+        !usesAdminDecision &&
+        !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(message) &&
+        attempts < 5;
       const retryAt = retryable
         ? new Date(Date.now() + [30, 120, 300, 900][Math.min(attempts - 1, 3)]! * 1000).toISOString()
         : null;
