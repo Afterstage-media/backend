@@ -24,4 +24,14 @@ export class BugReportManager {
     const boundedLimit = Math.min(Math.max(Math.trunc(limit), 1), 50);
     return this.store.listForReporter(reporterId, status, boundedLimit);
   }
+
+  async listAll(status: "OPEN" | "RESOLVED" | "ALL" = "OPEN", limit = 20) {
+    const boundedLimit = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    return this.store.listAll(status, boundedLimit);
+  }
+
+  async resolve(reportId: string) {
+    if (!reportId || reportId.length > 100) throw new Error("El identificador del reporte no es válido.");
+    return this.store.resolve(reportId);
+  }
 }
