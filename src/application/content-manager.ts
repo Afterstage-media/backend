@@ -35,6 +35,7 @@ import {
   type InstagramCarouselUpdate,
 } from "../domain/content/social-carousel.js";
 import type { SocialTemplate } from "../domain/content/social-template.js";
+import type { EditorialPressImage } from "../infrastructure/integrations/editorial-press-image.js";
 import { MediaAssetService } from "../infrastructure/integrations/media-storage.js";
 import { SocialTemplateRenderer } from "../infrastructure/integrations/social-template-renderer.js";
 import { OpenverseClient } from "../infrastructure/integrations/openverse.js";
@@ -85,7 +86,12 @@ export class ContentManager {
 
   private async persistCarouselImages(
     contentId: string,
-    images: Awaited<ReturnType<InstagramCarouselRenderer["render"]>>,
+    images: Array<{
+      buffer: Buffer;
+      altText: string;
+      credit: string;
+      photoRights?: EditorialPressImage["photoRights"];
+    }>,
     format: "png" | "jpeg" = "png",
   ) {
     const imageMimeType: "image/png" | "image/jpeg" = format === "jpeg" ? "image/jpeg" : "image/png";
@@ -114,6 +120,7 @@ export class ContentManager {
             localPath: "",
             altText: images[index]!.altText,
             credit: images[index]!.credit,
+            ...(images[index]!.photoRights ? { photoRights: images[index]!.photoRights } : {}),
           });
         }
         return assets;
@@ -130,6 +137,7 @@ export class ContentManager {
         filename: `afterstage-carrusel-${index + 1}.${extension}`,
         altText: image.altText,
         credit: image.credit,
+        ...(image.photoRights ? { photoRights: image.photoRights } : {}),
       })),
     );
   }
@@ -420,6 +428,94 @@ export class ContentManager {
       socialRenderedAt: new Date().toISOString(),
     });
     if (!updated) throw new Error("No se pudo guardar la gráfica editorial");
+    if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, assets);
+    return updated;
+  }
+
+  async prepareEditorialPressGraphic(
+    template: SocialTemplate,
+    copy: Pick<ContentInput, "title" | "slug" | "summary" | "body" | "instagramCopy" | "tags"> & {
+      source: string;
+      sourceLabel: string;
+      idempotencyKey: string;
+      notes: string;
+    },
+    photo: EditorialPressImage,
+  ): Promise<ContentItem> {
+    if (template.status !== "published" || template.outputType !== "post" || !template.channels.includes("instagram"))
+      throw new Error("La novedad necesita una plantilla de Instagram publicada");
+    const values: Record<string, string> = {
+      headline: copy.title,
+      summary: copy.summary,
+      context: copy.summary,
+      source: copy.sourceLabel,
+    };
+    const data: Record<string, string> = {};
+    for (const field of template.fields) {
+      const value = values[field.key]?.trim() ?? "";
+      if (field.required && !value) throw new Error(`Completá el campo «${field.label}» de la plantilla`);
+      if (value.length > field.maxLength)
+        throw new Error(`El campo «${field.label}» supera ${field.maxLength} caracteres`);
+      data[field.key] = value;
+    }
+    if (!data[template.slides[0]?.titleField ?? "headline"])
+      throw new Error("La plantilla no tiene un campo de titular compatible");
+    const provenance = [
+      `Imagen original: ${photo.imageUrl}`,
+      `Fuente de imagen: ${photo.sourcePageUrl}`,
+      `Crédito indicado por la fuente: ${photo.credit}`,
+      `Licencia/permiso configurado: ${photo.photoRights.license} ${photo.photoRights.licenseVersion} (${photo.photoRights.licenseUrl})`,
+    ].join(" · ");
+    const source = [copy.source, provenance].filter(Boolean).join(" · ").slice(0, 2000);
+    const notes = [
+      copy.notes,
+      "Imagen de prensa original; crédito y procedencia guardados en el registro.",
+      "Derechos y autenticidad permanecen pendientes de revisión; no publicar hasta aprobarlos.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const existing = await this.store.findByIdempotencyKey(copy.idempotencyKey);
+    const payloadMatches =
+      existing?.title === copy.title &&
+      existing.summary === copy.summary &&
+      existing.instagramCopy === copy.instagramCopy &&
+      existing.source === source &&
+      existing.socialTemplateId === template.id &&
+      JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(data);
+    if (existing && !payloadMatches) throw new ContentIdempotentOperationError("conflict");
+    if (existing?.assets.length) return existing;
+    const draft =
+      existing ??
+      (await this.store.create(
+        contentInputSchema.parse({
+          ...copy,
+          source,
+          notes,
+          type: "post",
+          channels: ["instagram"],
+          visualSource: "photograph",
+          status: "draft",
+          author: "Afterstage",
+          photographer: photo.credit,
+          assets: [],
+          socialTemplateId: template.id,
+          socialTemplateVersion: template.templateVersion,
+          socialTemplateData: data,
+        }),
+      ));
+    if (draft.status !== "draft" || draft.assets.length) return draft;
+    const rendered = await this.templateRenderer.renderEditorialPressPoster(copy.title, copy.summary, photo);
+    const assets = await this.persistCarouselImages(draft.id, rendered, "jpeg");
+    const updated = await this.store.update(draft.id, {
+      assets,
+      photographer: photo.credit,
+      visualSource: "photograph",
+      socialTemplateId: template.id,
+      socialTemplateVersion: template.templateVersion,
+      socialRenderedAt: new Date().toISOString(),
+      notes,
+    });
+    if (!updated) throw new Error("No se pudo guardar el afiche editorial");
     if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, assets);
     return updated;
   }

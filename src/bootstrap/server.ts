@@ -78,31 +78,63 @@ const timer = setInterval(
         if (!template || template.outputType !== "post" || template.status !== "published") {
           log("warn", "ai_news_feed_template_unavailable", { correlationId: `editorial-news:${dateKey}` });
         } else {
+          let imageStatus = "not-generated";
           const result = await aiNews.runWeeklyDrafts(async (input) => {
-            const body = `${input.summary} · Fuente: ${input.sourceLabel}`;
-            if (input.title.length > 100 || body.length > 180)
-              throw new Error("La novedad supera los límites legibles de la placa editorial");
-            const post = await manager.prepareEditorialGraphic(
-              template,
-              {
-                title: input.title,
+            imageStatus = input.imageStatus;
+            const notes = [
+              "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
+              input.photo
+                ? "Foto de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
+                : "Visual pendiente: no se halló una imagen de prensa dentro de una fuente habilitada con crédito verificable. No usar un reemplazo genérico.",
+            ].join(" ");
+            if (input.photo) {
+              const post = await manager.prepareEditorialPressGraphic(
+                template,
+                {
+                  title: input.title,
+                  summary: input.summary,
+                  body: input.body,
+                  instagramCopy: input.instagramCopy,
+                  tags: [...input.tags, "Derechos pendientes de revisión"],
+                  source: input.source,
+                  sourceLabel: input.sourceLabel,
+                  notes,
+                  idempotencyKey: input.idempotencyKey,
+                },
+                input.photo,
+              );
+              return { id: post.id, title: post.title };
+            }
+            const pending = await manager.create({
+              type: "post",
+              title: input.title,
+              summary: input.summary,
+              body: input.body,
+              instagramCopy: input.instagramCopy,
+              tags: [...input.tags, "Visual pendiente"],
+              source: input.source,
+              notes,
+              status: "draft",
+              channels: ["instagram"],
+              author: "Afterstage",
+              idempotencyKey: input.idempotencyKey,
+              socialTemplateId: template.id,
+              socialTemplateVersion: template.templateVersion,
+              socialTemplateData: {
+                headline: input.title,
                 summary: input.summary,
-                instagramCopy: input.instagramCopy,
-                tags: input.tags,
-                source: input.source,
-                notes: "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
-                idempotencyKey: input.idempotencyKey,
+                context: input.summary,
+                source: input.sourceLabel,
               },
-              [{ eyebrow: "NOVEDAD MUSICAL", title: input.title, body }],
-              "jpeg",
-            );
-            return { id: post.id, title: post.title };
+            });
+            return { id: pending.id, title: pending.title };
           }, `editorial-news:${dateKey}`);
           if (result.ran)
             log("info", "ai_news_editorial_draft_created", {
               correlationId: `editorial-news:${dateKey}`,
               week: result.week,
               count: result.drafts.length,
+              imageStatus,
               timeZone: "America/Argentina/Buenos_Aires",
             });
         }
