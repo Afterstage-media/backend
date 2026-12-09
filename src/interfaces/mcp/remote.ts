@@ -494,7 +494,7 @@ const toolsAllowedForRoles = (roles: readonly string[]): Set<string> =>
   new Set(
     Object.entries(toolScopes)
       .filter(([name, scopes]) =>
-        name.startsWith("instagram_") || name.includes("colaborador")
+        name === "publicar_nota_instagram" || name.startsWith("instagram_") || name.includes("colaborador")
           ? roles.includes("admin")
           : scopes.every((scope) => mcpScopeRoles[scope].some((role) => roles.includes(role))),
       )

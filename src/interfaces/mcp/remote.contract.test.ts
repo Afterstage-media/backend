@@ -145,6 +145,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "cambiar_estado_nota",
         "crear_contacto",
         "crear_nota",
+        "publicar_nota_instagram",
         "recompartir_nota_instagram",
         "crear_ruta_correo",
         "eliminar_ruta_correo",
@@ -389,6 +390,11 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       arguments: { id: firstNote.id, idempotencyKey: "mcp-repost-1" },
     });
     assert.equal(forbiddenRepost.isError, true);
+    const forbiddenManualPublish = await client.callTool({
+      name: "publicar_nota_instagram",
+      arguments: { id: firstNote.id, confirmManualPublication: true },
+    });
+    assert.equal(forbiddenManualPublish.isError, true);
     assert.equal(noteResult.limit, 1);
     assert.equal(noteResult.notes.length, 1);
 
