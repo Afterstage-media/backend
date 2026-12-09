@@ -54,4 +54,4 @@ Las variantes del mismo tema se agrupan y Gemini puede unir coberturas de un mis
 
 ### Criterio del radar argentino
 
-Buscamos novedades de festivales masivos, regionales e independientes; lanzamientos y giras de artistas de distintos géneros; bandas emergentes y circuitos under; y propuestas de radio o streaming cuando hay música en vivo. No hay una lista fija de artistas ni de festivales. La pauta rota enfoques cuando hay noticias de calidad similar, sin rellenar cupos ni privilegiar la fama por sí misma.
+Buscamos novedades de festivales masivos, regionales e independientes; lanzamientos, presentaciones de discos, giras y anuncios de fechas de artistas de distintos géneros; bandas emergentes y circuitos under; y propuestas de radio o streaming cuando hay música en vivo. No hay una lista fija de artistas ni de festivales. La pauta rota enfoques cuando hay noticias de calidad similar, sin rellenar cupos ni privilegiar la fama por sí misma.
