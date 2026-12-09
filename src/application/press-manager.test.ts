@@ -5,6 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { PressManager } from "./press-manager.js";
 import { PressStore } from "../infrastructure/persistence/press-store.js";
+import { eventScheduleExpired } from "../domain/press/event-schedule.js";
 
 test("exige al menos un género al crear un evento", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-event-genre-required-"));
@@ -15,6 +16,15 @@ test("exige al menos un género al crear un evento", async (context) => {
   await assert.rejects(() => manager.createEvent({ name: "Evento sin género", genres: [] }));
   const event = await manager.createEvent({ name: "Evento con género", genres: ["Rock"] });
   assert.deepEqual(event.genres, ["Rock"]);
+});
+
+test("civil event precision expires at Argentina midnight, while instant precision stays exact", () => {
+  const midnightArt = Date.parse("2026-12-13T03:00:00.000Z");
+  const schedule = { startsAt: "2026-12-12T00:00:00.000Z", dates: ["2026-12-12T00:00:00.000Z"] };
+  assert.equal(eventScheduleExpired({ ...schedule, datePrecision: "civil" }, midnightArt - 1), false);
+  assert.equal(eventScheduleExpired({ ...schedule, datePrecision: "civil" }, midnightArt), true);
+  assert.equal(eventScheduleExpired({ ...schedule, datePrecision: "instant" }, midnightArt - 1), true);
+  assert.equal(eventScheduleExpired(schedule, midnightArt - 1), false); // legacy date-only convention
 });
 
 test("gestiona evento, contacto, acreditación y cobertura vinculados", async (context) => {

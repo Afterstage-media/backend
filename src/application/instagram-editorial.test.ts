@@ -57,6 +57,58 @@ test("la agenda omite eventos cancelados y exige dos fechas con fuente", async (
   assert.deepEqual(result, { result: "insufficient_agenda" });
 });
 
+test("el copy y las placas conservan fechas civiles y convierten instantes a Argentina", async () => {
+  const rendered: Array<{ input: { instagramCopy: string }; slides: Array<{ title: string; body?: string }> }> = [];
+  const manager = {
+    store: { findByIdempotencyKey: async () => undefined },
+    prepareEditorialGraphic: async (
+      _template: unknown,
+      input: { instagramCopy: string },
+      slides: Array<{ title: string; body?: string }>,
+    ) => {
+      rendered.push({ input, slides });
+      return { id: "agenda-draft" };
+    },
+  } as unknown as ContentManager;
+  const press = {
+    snapshot: async () => ({
+      events: [
+        {
+          name: "Fecha civil",
+          status: "planned",
+          venue: "Sala A",
+          city: "Buenos Aires",
+          url: "https://example.org/civil",
+          startsAt: "2026-12-12T00:00:00.000Z",
+          datePrecision: "civil",
+          dates: [],
+        },
+        {
+          name: "Show con hora",
+          status: "planned",
+          venue: "Sala B",
+          city: "Buenos Aires",
+          url: "https://example.org/timed",
+          startsAt: "2026-12-13T00:30:00.000Z",
+          datePrecision: "instant",
+          dates: [],
+        },
+      ],
+    }),
+  } as unknown as PressManager;
+  const result = await prepareInstagramEditorial(
+    manager,
+    press,
+    { findBySlug: async () => ({ slug: "agenda-mensual" }) } as any,
+    new Date("2026-12-08T15:00:00.000Z"),
+  );
+  assert.deepEqual(result, { result: "draft", id: "agenda-draft" });
+  assert.match(rendered[0]!.input.instagramCopy, /12 dic · Fecha civil/);
+  assert.match(rendered[0]!.input.instagramCopy, /12 dic · Show con hora/);
+  assert.equal(rendered[0]!.slides[1]!.body, "12 dic · Sala A · Buenos Aires");
+  assert.equal(rendered[0]!.slides[2]!.body, "12 dic · Sala B · Buenos Aires");
+});
+
 test("la búsqueda automática usa una sola foto claramente coincidente y nunca publica", async () => {
   const templates = new MemorySocialTemplateStore();
   await templates.init();

@@ -33,6 +33,7 @@ export const eventSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(80)).max(30).default([]),
   ...locationFields,
   startsAt: optionalDate,
+  datePrecision: z.enum(["civil", "instant"]).optional(),
   endsAt: optionalDate,
   dates: z.array(z.string().datetime()).max(100).default([]),
   status: z.enum(eventStatuses).default("planned"),

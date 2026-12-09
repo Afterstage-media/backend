@@ -79,6 +79,7 @@ import {
   replacementSearchSchema,
   replacementStatuses,
 } from "../../domain/press/types.js";
+import { eventScheduleExpired } from "../../domain/press/event-schedule.js";
 import { McpOAuthProvider, mcpScopeRoles, mcpScopes, type McpScope, type McpOAuthStore } from "./oauth.js";
 import {
   actorFromRequest,
@@ -1140,9 +1141,24 @@ export const createRemoteMcpServer = (
               .includes(normalized)
           )
             return false;
+          const isCivilDate = (date: string) =>
+            /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(date) &&
+            (event.datePrecision === "civil" || event.datePrecision === undefined);
+          const toComparableMs = (date: string) => {
+            const parsed = Date.parse(date);
+            if (!Number.isFinite(parsed) || !isCivilDate(date)) return parsed;
+            const civilDay = date.slice(0, 10);
+            if (fromMs !== undefined && toMs !== undefined) {
+              const fromDay = new Date(fromMs).toISOString().slice(0, 10);
+              const toDay = new Date(toMs).toISOString().slice(0, 10);
+              if (civilDay < fromDay || civilDay > toDay) return parsed;
+              return Math.max(fromMs, Math.min(toMs, parsed));
+            }
+            return parsed;
+          };
           const occurrenceDates = [...(event.dates ?? []), event.startsAt]
             .filter((date): date is string => Boolean(date))
-            .map((date) => Date.parse(date))
+            .map(toComparableMs)
             .filter(Number.isFinite);
           const startsAtMs = occurrenceDates.length ? Math.min(...occurrenceDates) : undefined;
           const endsAtMs = event.endsAt
@@ -1153,7 +1169,12 @@ export const createRemoteMcpServer = (
             : occurrenceDates.length
               ? Math.max(...occurrenceDates)
               : undefined;
-          const isDiscreteSchedule = (event.dates ?? []).length > 1;
+          const hasCivilSchedule = [...(event.dates ?? []), event.startsAt]
+            .filter((date): date is string => Boolean(date))
+            .some(isCivilDate);
+          const isDiscreteSchedule = (event.dates ?? []).length > 1 || hasCivilSchedule;
+          const hasExplicitRange = fromMs !== undefined || toMs !== undefined;
+          if (!hasExplicitRange && status !== "covered" && eventScheduleExpired(event, Date.now())) return false;
           if (isDiscreteSchedule) {
             if (
               fromMs !== undefined &&
@@ -1168,6 +1189,17 @@ export const createRemoteMcpServer = (
           } else {
             if (fromMs !== undefined && (endsAtMs === undefined || endsAtMs < fromMs)) return false;
             if (toMs !== undefined && (startsAtMs === undefined || startsAtMs > toMs)) return false;
+            if (hasCivilSchedule && fromMs !== undefined && toMs !== undefined) {
+              const day = [...(event.dates ?? []), event.startsAt]
+                .filter((date): date is string => typeof date === "string" && isCivilDate(date))
+                .map((date) => date.slice(0, 10))
+                .sort()[0];
+              if (day) {
+                const fromDay = new Date(fromMs).toISOString().slice(0, 10);
+                const toDay = new Date(toMs).toISOString().slice(0, 10);
+                if (day < fromDay || day > toDay) return false;
+              }
+            }
           }
           return true;
         })

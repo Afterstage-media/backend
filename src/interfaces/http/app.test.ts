@@ -338,6 +338,39 @@ test("mantiene visible un evento editorial mientras dura su rango de fechas", as
   });
 });
 
+test("conserva eventos date-only hasta su día civil y excluye eventos vencidos", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-civil-event-ends-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const press = new PressManager(new PressStore(directory));
+  const manager = new ContentManager(new ContentStore(directory));
+  const today = new Date();
+  const civilDay = today.toISOString().slice(0, 10);
+  const previousDay = new Date(today.getTime() - 48 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const civil = await press.createEvent({
+    name: "Fecha civil",
+    genres: ["Rock"],
+    dates: [`${civilDay}T00:00:00.000Z`],
+    datePrecision: "civil",
+  });
+  const timed = await press.createEvent({
+    name: "Evento con hora",
+    genres: ["Rock"],
+    startsAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  });
+  const old = await press.createEvent({
+    name: "Evento vencido",
+    genres: ["Rock"],
+    startsAt: `${previousDay}T00:00:00.000Z`,
+  });
+  const app = await createApp(manager, press, { list: async () => [] });
+  await withServer(app, async (base) => {
+    const ids = (await (await fetch(`${base}/api/public/events`)).json()).map((event: { id: string }) => event.id);
+    assert.equal(ids.includes(civil.id), true);
+    assert.equal(ids.includes(timed.id), true);
+    assert.equal(ids.includes(old.id), false);
+  });
+});
+
 test("combina eventos editoriales con fuentes RSS externas", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-events-feed-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

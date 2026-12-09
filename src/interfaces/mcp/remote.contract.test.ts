@@ -79,7 +79,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     genres: ["Rock"],
     artist: "Banda de prueba",
     city: "CABA",
-    startsAt: "2026-11-01T20:00:00.000Z",
+    startsAt: "2099-11-01T20:00:00.000Z",
   });
   const replacement = await press.createReplacementSearch({
     title: "Fotógrafo para cobertura",
@@ -553,7 +553,13 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     currentAuth = authInfo(["press"]);
     const agenda = await client.callTool({
       name: "listar_agenda",
-      arguments: { query: "festival", from: "2026-10-01T00:00:00.000Z", to: "2026-12-01T00:00:00.000Z" },
+      arguments: {
+        query: "festival",
+        from: "2099-10-01T00:00:00.000Z",
+        to: "2099-12-02T00:00:00.001Z",
+        limit: 100,
+        status: "planned",
+      },
     });
     assert.equal(agenda.isError, undefined);
     const agendaResult = agenda.structuredContent as { events: unknown[]; total: number };
@@ -634,6 +640,49 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       arguments: { from: "2026-12-01T00:00:00.000Z", to: "2026-10-01T00:00:00.000Z" },
     });
     assert.equal(invalidDateRange.isError, true);
+
+    const civilDateEvent = await press.createEvent({
+      name: "Fecha civil MCP",
+      genres: ["Rock"],
+      dates: ["2099-12-12T00:00:00.000Z"],
+      datePrecision: "civil",
+    });
+    const civilDateMatch = await client.callTool({
+      name: "listar_agenda",
+      arguments: {
+        from: "2099-12-12T00:00:00.000Z",
+        to: "2099-12-12T23:59:59.999Z",
+        query: "Fecha civil MCP",
+      },
+    });
+    assert.equal(
+      (civilDateMatch.structuredContent as { events: Array<{ id: string }> }).events.some(
+        ({ id }) => id === civilDateEvent.id,
+      ),
+      true,
+    );
+    const archivedCoveredEvent = await press.createEvent({
+      name: "Cobertura histórica",
+      genres: ["Rock"],
+      startsAt: "2025-12-12T00:30:00.000Z",
+      datePrecision: "instant",
+    });
+    await press.updateEvent(archivedCoveredEvent.id, { status: "covered" });
+    const historicalRange = await client.callTool({
+      name: "listar_agenda",
+      arguments: {
+        status: "covered",
+        from: "2025-12-12T00:00:00.000Z",
+        to: "2025-12-13T00:00:00.000Z",
+        query: "Cobertura histórica",
+      },
+    });
+    assert.equal(
+      (historicalRange.structuredContent as { events: Array<{ id: string }> }).events.some(
+        ({ id }) => id === archivedCoveredEvent.id,
+      ),
+      true,
+    );
 
     currentAuth = authInfo(["editor"]);
     const stateChange = await client.callTool({

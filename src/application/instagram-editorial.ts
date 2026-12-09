@@ -7,7 +7,17 @@ import { argentinaParts } from "./recurring-story-publisher.js";
 import type { PhotoCandidate } from "../infrastructure/integrations/openverse.js";
 
 const timeZone = "America/Argentina/Buenos_Aires";
-const dateLabel = new Intl.DateTimeFormat("es-AR", { timeZone, day: "numeric", month: "short" });
+const instantDateLabel = new Intl.DateTimeFormat("es-AR", { timeZone, day: "numeric", month: "short" });
+const civilDateLabel = new Intl.DateTimeFormat("es-AR", { timeZone: "UTC", day: "numeric", month: "short" });
+const eventDateTimestamp = (event: { datePrecision?: "civil" | "instant" }, value: string) => {
+  if (
+    /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(value) &&
+    (event.datePrecision === "civil" || event.datePrecision === undefined)
+  ) {
+    return Date.parse(value);
+  }
+  return Date.parse(value);
+};
 const clean = (value: string) =>
   value
     .replace(/<[^>]*>/g, "")
@@ -126,9 +136,19 @@ export async function prepareInstagramEditorial(
         )
           return [];
         return [...new Set([event.startsAt, ...(event.dates ?? [])])].flatMap((date) => {
-          const timestamp = Date.parse(date ?? "");
+          const timestamp = eventDateTimestamp(event, date ?? "");
           return timestamp > +now && timestamp <= +now + 7 * 86_400_000
-            ? [{ event, timestamp, day: dateLabel.format(timestamp) }]
+            ? [
+                {
+                  event,
+                  timestamp,
+                  day:
+                    (event.datePrecision === "civil" || event.datePrecision === undefined) &&
+                    /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(date ?? "")
+                      ? civilDateLabel.format(timestamp)
+                      : instantDateLabel.format(timestamp),
+                },
+              ]
             : [];
         });
       })
@@ -151,7 +171,7 @@ export async function prepareInstagramEditorial(
     const draft = await manager.prepareEditorialGraphic(
       template,
       {
-        title: `Shows para los próximos siete días · ${dateLabel.format(now)}`,
+        title: `Shows para los próximos siete días · ${instantDateLabel.format(now)}`,
         summary: "Una selección de fechas de la agenda de Afterstage.",
         instagramCopy: [
           "¿Qué show vas a ver esta semana? Guardá esta selección y consultá la organización antes de salir.",
@@ -164,7 +184,11 @@ export async function prepareInstagramEditorial(
         idempotencyKey: slot,
       },
       [
-        { eyebrow: "AGENDA AFTERSTAGE", title: "Shows para los próximos siete días", body: dateLabel.format(now) },
+        {
+          eyebrow: "AGENDA AFTERSTAGE",
+          title: "Shows para los próximos siete días",
+          body: instantDateLabel.format(now),
+        },
         ...chosen.map(({ event, day }) => ({
           eyebrow: "EN VIVO",
           title: event.name,
