@@ -63,6 +63,7 @@ const recentEditorialContent = async () => {
     )
     .map((item) => ({
       title: item.title,
+      summary: item.summary,
       sourceUrls: item.source?.match(/https:\/\/[^\s<>;,)]+/g) ?? [],
     }));
 };

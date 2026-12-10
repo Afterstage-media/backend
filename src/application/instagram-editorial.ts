@@ -25,6 +25,33 @@ const clean = (value: string) =>
     .trim();
 const usable = (value: string) => value.trim() && !/\[[^\]]*verificar[^\]]*\]/i.test(value);
 const articleUrl = (item: ContentItem) => `https://afterstage.ar/notas/${encodeURIComponent(item.slug)}`;
+const articleTerms = (value: string) =>
+  new Set(
+    clean(value)
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((word) => word.length > 2 && !/^(con|para|por|una|uno|del|las|los|que|como|desde|sobre|tras|entre|hoy|sera|musica|anuncia|anuncio)$/.test(word)),
+  );
+const sameAnnouncement = (left: ContentItem, right: ContentItem) => {
+  const a = articleTerms(`${left.title} ${left.summary}`);
+  const b = articleTerms(`${right.title} ${right.summary}`);
+  const shared = [...a].filter((word) => b.has(word)).length;
+  return shared >= 3 && shared / Math.min(a.size || 1, b.size || 1) >= 0.55;
+};
+const canonicalArticleUrl = (value: string) => {
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()])
+      if (/^(utm_.+|fbclid|gclid|mc_cid|mc_eid)$/i.test(key)) url.searchParams.delete(key);
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return value;
+  }
+};
 const sections = {
   news: { template: "noticia-musical", label: "Novedades", cta: "Leé la nota completa en Afterstage." },
   discovery: { template: "descubrimiento-banda", label: "Descubrimientos", cta: "¿A quién se lo harías escuchar?" },
@@ -220,6 +247,11 @@ export async function prepareInstagramEditorial(
       usable(item.body) &&
       !item.remoteIds.instagram &&
       !editorial.some((previous) => previous.source === articleUrl(item)) &&
+      !items.some((previous) =>
+        previous.id !== item.id &&
+        previous.status !== "failed" &&
+        (sameAnnouncement(previous, item) || (previous.source && canonicalArticleUrl(previous.source) === canonicalArticleUrl(articleUrl(item)))),
+      ) &&
       !detectDuplicates(item, recent, undefined, 0.65).length,
   );
   const scores = new Map(

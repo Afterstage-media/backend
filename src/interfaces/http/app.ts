@@ -1684,11 +1684,12 @@ export const createApp = async (
     if (!aiNews) return response.status(503).json(aiNewsUnavailable);
     response.json({
       enabled: true,
-      cadence: "3_feed_drafts_weekly_plus_1_story_daily",
-      day: "Monday, Wednesday, Friday",
+      cadence: "1_feed_draft_daily_plus_1_story_daily",
+      day: "daily",
       time: "09:00",
-      feedDraftsPerWeek: 3,
-      feedDays: ["Monday", "Wednesday", "Friday"],
+      feedDraftsPerDay: 1,
+      feedDraftsPerWeek: 7,
+      feedDays: ["daily"],
       feedTime: "09:00",
       dailyStoryDrafts: 1,
       storyTime: "09:30",
