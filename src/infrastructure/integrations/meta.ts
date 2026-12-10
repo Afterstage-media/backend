@@ -149,6 +149,8 @@ export class MetaPublisher {
     item: ContentItem,
     dryRun = false,
     onContainerCreated?: (containerId: string) => Promise<void>,
+    onInstagramPublishAttempt?: () => Promise<void>,
+    onInstagramPublished?: (mediaId: string) => Promise<void>,
   ): Promise<MetaResult> {
     const publication = item.socialTemplateId
       ? { ...item, assets: item.assets.filter((asset) => asset.altText.startsWith("[Plantilla:")) }
@@ -181,7 +183,12 @@ export class MetaPublisher {
 
     const result: MetaResult = {};
     if (prepared.channels.includes("instagram")) {
-      const instagram = await this.publishInstagram(prepared, onContainerCreated);
+      const instagram = await this.publishInstagram(
+        prepared,
+        onContainerCreated,
+        onInstagramPublishAttempt,
+        onInstagramPublished,
+      );
       result.instagram = instagram.publishedId;
       result.containerId = instagram.containerId;
     }
@@ -192,10 +199,13 @@ export class MetaPublisher {
   private async publishInstagram(
     item: ContentItem,
     onContainerCreated?: (containerId: string) => Promise<void>,
+    onInstagramPublishAttempt?: () => Promise<void>,
+    onInstagramPublished?: (mediaId: string) => Promise<void>,
   ): Promise<{ publishedId: string; containerId: string }> {
     const { accountId, accessToken: token, host } = await this.instagramCredentials();
     if (item.containerId) {
       await this.waitUntilReady(item.containerId, token, host);
+      await onInstagramPublishAttempt?.();
       const publishedExisting = await graphPost(
         `${accountId}/media_publish`,
         {
@@ -204,8 +214,17 @@ export class MetaPublisher {
         },
         host,
       );
+      if (
+        publishedExisting.id === undefined ||
+        publishedExisting.id === null ||
+        String(publishedExisting.id).trim() === ""
+      ) {
+        throw new Error("Meta Graph API respondió sin el ID de la publicación de Instagram");
+      }
+      const publishedId = String(publishedExisting.id);
+      await onInstagramPublished?.(publishedId);
       return {
-        publishedId: String(publishedExisting.id),
+        publishedId,
         containerId: item.containerId,
       };
     }
@@ -270,6 +289,7 @@ export class MetaPublisher {
 
     if (onContainerCreated) await onContainerCreated(creationId);
     await this.waitUntilReady(creationId, token, host);
+    await onInstagramPublishAttempt?.();
     const published = await graphPost(
       `${accountId}/media_publish`,
       {
@@ -278,7 +298,12 @@ export class MetaPublisher {
       },
       host,
     );
-    return { publishedId: String(published.id), containerId: creationId };
+    if (published.id === undefined || published.id === null || String(published.id).trim() === "") {
+      throw new Error("Meta Graph API respondió sin el ID de la publicación de Instagram");
+    }
+    const publishedId = String(published.id);
+    await onInstagramPublished?.(publishedId);
+    return { publishedId, containerId: creationId };
   }
 
   private async waitUntilReady(containerId: string, token: string, host: GraphHost = "facebook"): Promise<void> {

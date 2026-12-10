@@ -751,6 +751,89 @@ test("limita Instagram por permiso aunque el usuario tenga rol editorial", async
   });
 });
 
+test("una publicación en curso bloquea el doble clic entre panel HTTP y MCP", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-cross-route-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  let release!: () => void;
+  let started!: () => void;
+  const publishingStarted = new Promise<void>((resolve) => (started = resolve));
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const publisher = {
+    publish: async (_item: any, _dryRun: boolean, onContainer: any, onAttempt: any, onPublished: any) => {
+      calls += 1;
+      await onContainer("container-cross-route");
+      await onAttempt();
+      started();
+      await held;
+      await onPublished("media-cross-route");
+      return { instagram: "media-cross-route", containerId: "container-cross-route" };
+    },
+  } as unknown as MetaPublisher;
+  const manager = new ContentManager(new ContentStore(directory), undefined, publisher);
+  const item = await manager.create({
+    title: "Publicación entre rutas",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/photo.jpg", altText: "", credit: "" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+  const app = await createApp(manager, new PressManager(new PressStore(directory)));
+  const mcpServer = createRemoteMcpServer(
+    manager,
+    new PressManager(new PressStore(directory)),
+    new DirectoryManager(),
+    ["admin"],
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) =>
+    send(message, {
+      ...options,
+      authInfo: {
+        token: "test-token",
+        clientId: "cross-route-test",
+        scopes: ["instagram:publish"],
+        extra: { userId: "admin", roles: ["admin"], permissions: ["instagram:publish"] },
+      },
+    });
+  await mcpServer.connect(serverTransport);
+  const mcpClient = new Client({ name: "cross-route-test", version: "1.0.0" });
+  await mcpClient.connect(clientTransport);
+  context.after(async () => {
+    await mcpClient.close();
+    await mcpServer.close();
+  });
+
+  await withServer(app, async (base) => {
+    const panelRequest = fetch(`${base}/api/content/${item.id}/publish`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${testTokens.admin}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+    await publishingStarted;
+    const mcpRequest = mcpClient.callTool({
+      name: "publicar_nota_instagram",
+      arguments: { id: item.id, confirmManualPublication: true },
+    });
+    release();
+    const [panelResponse, mcpResponse] = await Promise.all([panelRequest, mcpRequest]);
+    assert.equal(panelResponse.status, 200);
+    assert.equal(mcpResponse.isError, true);
+    assert.match(
+      (mcpResponse as { content: Array<{ type: string; text?: string }> }).content
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join(" "),
+      /resultado de Instagram es incierto|está en curso/i,
+    );
+    assert.equal(calls, 1);
+    assert.equal((await manager.required(item.id)).remoteIds.instagram, "media-cross-route");
+  });
+});
+
 test("permite previsualizar duplicados y rechaza guardar una coincidencia fuerte", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-app-duplicates-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

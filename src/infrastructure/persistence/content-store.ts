@@ -28,12 +28,15 @@ export interface ContentRepository {
           | "nextAttemptAt"
           | "containerId"
           | "publishedMediaId"
+          | "instagramPublicationState"
           | "instagramMetrics"
         >
       >,
   ): Promise<ContentItem | undefined>;
   remove(id: string): Promise<boolean>;
   claimForPublishing(id: string): Promise<ContentItem | undefined>;
+  markInstagramPublishAttempt(id: string): Promise<boolean>;
+  recordInstagramPublishSuccess(id: string, mediaId: string): Promise<void>;
   beginInstagramRepost(key: string, resourceKey: string, requestHash: string): Promise<IdempotentOperationResult>;
   completeInstagramRepost(key: string, result: unknown): Promise<void>;
   incrementViews(id: string): Promise<ContentItem | undefined>;
@@ -181,7 +184,7 @@ export class ContentStore implements ContentRepository {
           | "nextAttemptAt"
           | "containerId"
           | "publishedMediaId"
-          | "instagramMetrics"
+          | "instagramPublicationState"
           | "instagramMetrics"
         >
       >,
@@ -219,7 +222,10 @@ export class ContentStore implements ContentRepository {
     return this.serialize(async () => {
       const database = await this.read();
       const index = database.contents.findIndex(
-        (item) => item.id === id && ["approved", "scheduled", "failed"].includes(item.status),
+        (item) =>
+          item.id === id &&
+          ["approved", "scheduled", "failed"].includes(item.status) &&
+          !item.instagramPublicationState,
       );
       if (index < 0) return undefined;
       const current = database.contents[index]!;
@@ -232,6 +238,33 @@ export class ContentStore implements ContentRepository {
       database.contents[index] = updated;
       await this.write(database);
       return updated;
+    });
+  }
+
+  async markInstagramPublishAttempt(id: string): Promise<boolean> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const item = database.contents.find(
+        (entry) => entry.id === id && entry.status === "publishing" && !entry.instagramPublicationState,
+      );
+      if (!item) return false;
+      item.instagramPublicationState = "attempting";
+      item.updatedAt = new Date().toISOString();
+      await this.write(database);
+      return true;
+    });
+  }
+
+  async recordInstagramPublishSuccess(id: string, mediaId: string): Promise<void> {
+    await this.serialize(async () => {
+      const database = await this.read();
+      const item = database.contents.find((entry) => entry.id === id);
+      if (!item) throw new Error("Contenido no encontrado al guardar la publicación de Instagram");
+      item.instagramPublicationState = "published";
+      item.remoteIds = { ...item.remoteIds, instagram: mediaId };
+      item.publishedMediaId = mediaId;
+      item.updatedAt = new Date().toISOString();
+      await this.write(database);
     });
   }
 
