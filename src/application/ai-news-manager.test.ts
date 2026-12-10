@@ -81,18 +81,27 @@ test("agrupa el mismo anuncio de Duki entre medios antes de enviar candidatos a 
   const store = new MemoryNewsStore();
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
-  context.after(() => oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey));
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
   const publishedAt = new Date().toUTCString();
   let modelCandidateCount = -1;
   context.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
-    if (String(input).startsWith("https://news.google.com/")) return new Response(`<rss><channel>
+    if (String(input).startsWith("https://news.google.com/"))
+      return new Response(`<rss><channel>
       <item><title>Duki anunció su gira por 23 provincias con 23 shows - Diario</title><link>https://news.google.com/rss/articles/d1?oc=5</link><pubDate>${publishedAt}</pubDate><source>Diario</source><description>Duki anunció su gira nacional de 23 shows que recorrerá las provincias argentinas durante 2027.</description></item>
       <item><title>Duki confirmó gira nacional: 23 shows en todas las provincias - Otro</title><link>https://news.google.com/rss/articles/d2?oc=5</link><pubDate>${publishedAt}</pubDate><source>Otro</source><description>El artista confirmó las fechas de su gira por las provincias argentinas con 23 shows en 2027.</description></item>
     </channel></rss>`);
     const body = JSON.parse(String(init?.body ?? "{}"));
     const data = JSON.parse(body.contents[0].parts[0].text).data;
     modelCandidateCount = data.length;
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"stories":[{"itemIndexes":[0],"relevanceScore":90,"reason":"Gira"}]}' }] } }] }));
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { parts: [{ text: '{"stories":[{"itemIndexes":[0],"relevanceScore":90,"reason":"Gira"}]}' }] } },
+        ],
+      }),
+    );
   });
   const result = await new AiNewsManager(store).discoverWeekly("música Argentina", 7, 10);
   assert.equal(result.candidatesScanned, 2);
@@ -405,26 +414,62 @@ test("la pauta editorial propone borradores todos los días según la fecha de B
 test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica el día", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
-  context.after(() => oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey));
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
   const duki: ScrapedItem = {
-    id: "duki", sourceId: "google-news-rss", sourceName: "Medio A", topic: "música", title: "Duki anuncia una gira por 23 provincias",
-    url: "https://medio.example/duki?utm_source=feed", summary: "La gira de Duki recorrerá 23 provincias con fechas anunciadas y entradas disponibles desde esta semana.", scrapedAt: "2026-12-10T12:00:00Z",
+    id: "duki",
+    sourceId: "google-news-rss",
+    sourceName: "Medio A",
+    topic: "música",
+    title: "Duki anuncia una gira por 23 provincias",
+    url: "https://medio.example/duki?utm_source=feed",
+    summary: "La gira de Duki recorrerá 23 provincias con fechas anunciadas y entradas disponibles desde esta semana.",
+    scrapedAt: "2026-12-10T12:00:00Z",
   };
   const bandalos: ScrapedItem = {
-    ...duki, id: "bandalos", sourceName: "Medio B", title: "Bandalos Chinos presentan su nuevo álbum en Buenos Aires",
-    url: "https://otro.example/bandalos", summary: "La banda presentará su nuevo álbum con un concierto en Buenos Aires y entradas a la venta desde mañana.",
+    ...duki,
+    id: "bandalos",
+    sourceName: "Medio B",
+    title: "Bandalos Chinos presentan su nuevo álbum en Buenos Aires",
+    url: "https://otro.example/bandalos",
+    summary: "La banda presentará su nuevo álbum con un concierto en Buenos Aires y entradas a la venta desde mañana.",
   };
-  const rejected: ScrapedItem = { ...bandalos, id: "weak", title: "Festival anuncia una edición", url: "https://otro.example/festival" };
+  const rejected: ScrapedItem = {
+    ...bandalos,
+    id: "weak",
+    title: "Festival anuncia una edición",
+    url: "https://otro.example/festival",
+  };
   let claimed = false;
   let drafted = 0;
   const store = Object.assign(new MemoryNewsStore(), {
-    beginWeeklyRun: async () => claimed ? { claimed: false, existing: [{ id: "draft-1", title: "Bandalos", index: 0 }] } : (claimed = true, { claimed: true, existing: [] }),
-    completeWeeklyRun: async () => {}, saveWeeklyRunProgress: async () => {}, failWeeklyRun: async () => {},
-    weeklyRunHistory: async () => [{ date: "2026-12-09", notes: [{ id: "yesterday", index: 0, title: "Duki: 23 fechas · Afiche editorial", summary: "Mar del Plata · 17/4/2027", sourceUrls: ["https://afterstage.ar/notas/duki?utm_medium=ig"] }] }],
+    beginWeeklyRun: async () =>
+      claimed
+        ? { claimed: false, existing: [{ id: "draft-1", title: "Bandalos", index: 0 }] }
+        : ((claimed = true), { claimed: true, existing: [] }),
+    completeWeeklyRun: async () => {},
+    saveWeeklyRunProgress: async () => {},
+    failWeeklyRun: async () => {},
+    weeklyRunHistory: async () => [
+      {
+        date: "2026-12-09",
+        notes: [
+          {
+            id: "yesterday",
+            index: 0,
+            title: "Duki: 23 fechas · Afiche editorial",
+            summary: "Mar del Plata · 17/4/2027",
+            sourceUrls: ["https://afterstage.ar/notas/duki?utm_medium=ig"],
+          },
+        ],
+      },
+    ],
   });
   const manager = new AiNewsManager(store) as any;
   manager.discoverWeekly = async () => ({
-    rankingMethod: "gemini", stories: [
+    rankingMethod: "gemini",
+    stories: [
       { items: [duki], relevanceScore: 99, coverage: "artists" },
       { items: [rejected], relevanceScore: 92, coverage: "festivals" },
       { items: [bandalos], relevanceScore: 88, coverage: "independent" },
@@ -432,9 +477,20 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
   });
   manager.createPackageFromItems = async (_query: string, ids: string[]) => {
     if (ids[0] === "weak") throw new Error("copy-sin-dato-verificable");
-    return { articleTitle: "Bandalos Chinos presentan un nuevo álbum", articleSummary: "Presentación en Buenos Aires", articleBody: "La banda presentará su nuevo álbum en Buenos Aires.", instagramPost: "Bandalos Chinos presentan su nuevo álbum en Buenos Aires.", hashtags: ["BandalosChinos"], imageRecommendation: { kind: "brand_graphic" } };
+    return {
+      articleTitle: "Bandalos Chinos presentan un nuevo álbum",
+      articleSummary: "Presentación en Buenos Aires",
+      articleBody: "La banda presentará su nuevo álbum en Buenos Aires.",
+      instagramPost: "Bandalos Chinos presentan su nuevo álbum en Buenos Aires.",
+      hashtags: ["BandalosChinos"],
+      imageRecommendation: { kind: "brand_graphic" },
+    };
   };
-  const createDraft = async (input: { idempotencyKey: string }) => { drafted++; assert.equal(input.idempotencyKey, "weekly-news:2026-12-10"); return { id: "draft-1", title: "Bandalos" }; };
+  const createDraft = async (input: { idempotencyKey: string }) => {
+    drafted++;
+    assert.equal(input.idempotencyKey, "weekly-news:2026-12-10");
+    return { id: "draft-1", title: "Bandalos" };
+  };
   const first = await manager.runWeeklyDrafts(createDraft, "fixture", new Date("2026-12-10T15:00:00Z"));
   const second = await manager.runWeeklyDrafts(createDraft, "fixture", new Date("2026-12-10T15:00:00Z"));
   assert.equal(first.drafts.length, 1);
@@ -445,17 +501,45 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
 test("si todas las opciones carecen de visual autorizado el job diario no inventa ni guarda una nota", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
-  context.after(() => oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey));
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
   let saved = 0;
   const store = Object.assign(new MemoryNewsStore(), {
-    beginWeeklyRun: async () => ({ claimed: true, existing: [] }), completeWeeklyRun: async () => {},
-    saveWeeklyRunProgress: async () => {}, failWeeklyRun: async () => {}, weeklyRunHistory: async () => [],
+    beginWeeklyRun: async () => ({ claimed: true, existing: [] }),
+    completeWeeklyRun: async () => {},
+    saveWeeklyRunProgress: async () => {},
+    failWeeklyRun: async () => {},
+    weeklyRunHistory: async () => [],
   });
   const manager = new AiNewsManager(store) as any;
-  const item: ScrapedItem = { id: "fixture", sourceId: "rss", sourceName: "Medio", topic: "música", title: "Banda anuncia un nuevo disco", url: "https://medio.example/disco", summary: "La banda confirmó un nuevo disco con fecha de salida y detalles de la presentación en vivo.", scrapedAt: "2026-12-10T12:00:00Z" };
+  const item: ScrapedItem = {
+    id: "fixture",
+    sourceId: "rss",
+    sourceName: "Medio",
+    topic: "música",
+    title: "Banda anuncia un nuevo disco",
+    url: "https://medio.example/disco",
+    summary: "La banda confirmó un nuevo disco con fecha de salida y detalles de la presentación en vivo.",
+    scrapedAt: "2026-12-10T12:00:00Z",
+  };
   manager.discoverWeekly = async () => ({ rankingMethod: "gemini", stories: [{ items: [item], relevanceScore: 90 }] });
-  manager.createPackageFromItems = async () => ({ articleTitle: "Banda anuncia disco", articleSummary: "Nuevo disco", articleBody: "La banda confirma su disco.", instagramPost: "", hashtags: [], imageRecommendation: { kind: "no_image" } });
-  const result = await manager.runWeeklyDrafts(async () => { saved++; return { id: "unexpected", title: "unexpected" }; }, "fixture", new Date("2026-12-10T15:00:00Z"));
+  manager.createPackageFromItems = async () => ({
+    articleTitle: "Banda anuncia disco",
+    articleSummary: "Nuevo disco",
+    articleBody: "La banda confirma su disco.",
+    instagramPost: "",
+    hashtags: [],
+    imageRecommendation: { kind: "no_image" },
+  });
+  const result = await manager.runWeeklyDrafts(
+    async () => {
+      saved++;
+      return { id: "unexpected", title: "unexpected" };
+    },
+    "fixture",
+    new Date("2026-12-10T15:00:00Z"),
+  );
   assert.equal(result.drafts.length, 0);
   assert.equal(result.reason, "no-fresh-story");
   assert.equal(saved, 0);

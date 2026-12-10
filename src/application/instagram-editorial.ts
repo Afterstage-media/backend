@@ -33,7 +33,13 @@ const articleTerms = (value: string) =>
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, " ")
       .split(/\s+/)
-      .filter((word) => word.length > 2 && !/^(con|para|por|una|uno|del|las|los|que|como|desde|sobre|tras|entre|hoy|sera|musica|anuncia|anuncio)$/.test(word)),
+      .filter(
+        (word) =>
+          word.length > 2 &&
+          !/^(con|para|por|una|uno|del|las|los|que|como|desde|sobre|tras|entre|hoy|sera|musica|anuncia|anuncio)$/.test(
+            word,
+          ),
+      ),
   );
 const sameAnnouncement = (left: ContentItem, right: ContentItem) => {
   const a = articleTerms(`${left.title} ${left.summary}`);
@@ -247,10 +253,12 @@ export async function prepareInstagramEditorial(
       usable(item.body) &&
       !item.remoteIds.instagram &&
       !editorial.some((previous) => previous.source === articleUrl(item)) &&
-      !items.some((previous) =>
-        previous.id !== item.id &&
-        previous.status !== "failed" &&
-        (sameAnnouncement(previous, item) || (previous.source && canonicalArticleUrl(previous.source) === canonicalArticleUrl(articleUrl(item)))),
+      !items.some(
+        (previous) =>
+          previous.id !== item.id &&
+          previous.status !== "failed" &&
+          (sameAnnouncement(previous, item) ||
+            (previous.source && canonicalArticleUrl(previous.source) === canonicalArticleUrl(articleUrl(item)))),
       ) &&
       !detectDuplicates(item, recent, undefined, 0.65).length,
   );
