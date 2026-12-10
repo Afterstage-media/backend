@@ -346,6 +346,34 @@ export class MongoContentStore implements ContentRepository {
     return this.get(id);
   }
 
+  async updateIfStatus(
+    id: string,
+    expectedStatus: ContentItem["status"],
+    patch: ContentPatch &
+      Partial<
+        Pick<
+          ContentItem,
+          | "remoteIds"
+          | "publishedAt"
+          | "lastError"
+          | "attempts"
+          | "nextAttemptAt"
+          | "containerId"
+          | "publishedMediaId"
+          | "instagramPublicationState"
+          | "instagramMetrics"
+        >
+      >,
+  ): Promise<ContentItem | undefined> {
+    const values = cleanPatch({
+      ...patch,
+      ...(patch.title ? { slug: slugify(patch.title) } : {}),
+      updatedAt: timestamps(),
+    });
+    const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
+    return result.matchedCount === 1 ? this.get(id) : undefined;
+  }
+
   async remove(id: string): Promise<boolean> {
     return (await this.collection.deleteOne({ _id: id })).deletedCount === 1;
   }

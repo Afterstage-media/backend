@@ -324,6 +324,32 @@ test("reclama una publicación para evitar duplicados concurrentes", async (cont
   assert.equal(results.filter((result) => result.status === "rejected").length, 1);
 });
 
+test("una edición con estado leído antes del claim no puede liberar una publicación en curso", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-publish-edit-race-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const item = await manager.create({
+    title: "Edición durante publicación",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+  const claim = await manager.store.claimForPublishing(item.id);
+  assert.equal(claim?.status, "publishing");
+
+  const staleWrite = await manager.store.updateIfStatus(item.id, "approved", {
+    status: "scheduled",
+    scheduledAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  assert.equal(staleWrite, undefined);
+  await assert.rejects(
+    () => manager.update(item.id, { status: "scheduled", scheduledAt: new Date(Date.now() + 60_000).toISOString() }),
+    /publicación de Instagram está en curso/i,
+  );
+  assert.equal((await manager.required(item.id)).status, "publishing");
+});
+
 test("dos rutas concurrentes comparten el claim durable y envían Instagram una sola vez", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-race-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

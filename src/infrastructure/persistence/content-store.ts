@@ -33,6 +33,25 @@ export interface ContentRepository {
         >
       >,
   ): Promise<ContentItem | undefined>;
+  updateIfStatus(
+    id: string,
+    expectedStatus: ContentItem["status"],
+    patch: ContentPatch &
+      Partial<
+        Pick<
+          ContentItem,
+          | "remoteIds"
+          | "publishedAt"
+          | "lastError"
+          | "attempts"
+          | "nextAttemptAt"
+          | "containerId"
+          | "publishedMediaId"
+          | "instagramPublicationState"
+          | "instagramMetrics"
+        >
+      >,
+  ): Promise<ContentItem | undefined>;
   remove(id: string): Promise<boolean>;
   claimForPublishing(id: string): Promise<ContentItem | undefined>;
   markInstagramPublishAttempt(id: string): Promise<boolean>;
@@ -192,6 +211,43 @@ export class ContentStore implements ContentRepository {
     return this.serialize(async () => {
       const database = await this.read();
       const index = database.contents.findIndex((item) => item.id === id);
+      if (index < 0) return undefined;
+      const current = database.contents[index]!;
+      const updated: ContentItem = {
+        ...current,
+        ...patch,
+        id: current.id,
+        slug: patch.slug || (patch.title ? slugify(patch.title) : current.slug),
+        updatedAt: new Date().toISOString(),
+      };
+      database.contents[index] = updated;
+      await this.write(database);
+      return updated;
+    });
+  }
+
+  async updateIfStatus(
+    id: string,
+    expectedStatus: ContentItem["status"],
+    patch: ContentPatch &
+      Partial<
+        Pick<
+          ContentItem,
+          | "remoteIds"
+          | "publishedAt"
+          | "lastError"
+          | "attempts"
+          | "nextAttemptAt"
+          | "containerId"
+          | "publishedMediaId"
+          | "instagramPublicationState"
+          | "instagramMetrics"
+        >
+      >,
+  ): Promise<ContentItem | undefined> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const index = database.contents.findIndex((item) => item.id === id && item.status === expectedStatus);
       if (index < 0) return undefined;
       const current = database.contents[index]!;
       const updated: ContentItem = {

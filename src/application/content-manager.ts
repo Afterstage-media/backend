@@ -1168,6 +1168,10 @@ export class ContentManager {
   async update(id: string, input: unknown): Promise<ContentItem> {
     const current = await this.required(id);
     const patch = parsePatch(contentInputSchema, input);
+    if (current.status === "publishing") {
+      if (current.channels.includes("instagram")) throw new InstagramPublicationGuardError("in_progress");
+      throw new Error("No se puede editar el contenido mientras se está publicando");
+    }
     if (current.status === "published" && patch.scheduledAt !== undefined) {
       throw new Error(
         "La nota ya se publicó; reprogramarla no crea una nueva publicación. Usá el flujo deliberado de recompartir.",
@@ -1198,8 +1202,15 @@ export class ContentManager {
     if (resultingStatus === "scheduled" && !resultingSchedule) {
       throw new Error("El contenido programado necesita fecha y hora");
     }
-    const updated = await this.store.update(id, patch);
-    if (!updated) throw new Error("Contenido no encontrado");
+    const updated = await this.store.updateIfStatus(id, current.status, patch);
+    if (!updated) {
+      const latest = await this.store.get(id);
+      if (!latest) throw new Error("Contenido no encontrado");
+      if (latest.status === "publishing" && latest.channels.includes("instagram")) {
+        throw new InstagramPublicationGuardError("in_progress");
+      }
+      throw new Error("El contenido cambió mientras lo editabas. Volvé a cargarlo antes de guardar.");
+    }
     return updated;
   }
 
