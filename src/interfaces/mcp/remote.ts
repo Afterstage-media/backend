@@ -754,7 +754,7 @@ export const createRemoteMcpServer = (
     {
       title: "Ver la pauta y el estado de los borradores automáticos",
       description:
-        "Muestra la pauta de borradores automáticos y la última corrida. Genera tres borradores de feed por semana y una historia diaria; nunca publica automáticamente.",
+        "Muestra la pauta de borradores automáticos y la última corrida. Genera un borrador de feed diario y una historia diaria; nunca publica automáticamente.",
       inputSchema: {},
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
     },
@@ -763,11 +763,12 @@ export const createRemoteMcpServer = (
       if (!aiNews) aiNewsUnavailable();
       return textResult({
         enabled: true,
-        cadence: "3_feed_drafts_weekly_plus_1_story_daily",
-        day: "Monday, Wednesday, Friday",
+        cadence: "1_feed_draft_daily_plus_1_story_daily",
+        day: "daily",
         time: "09:00",
-        feedDraftsPerWeek: 3,
-        feedDays: ["Monday", "Wednesday", "Friday"],
+        feedDraftsPerDay: 1,
+        feedDraftsPerWeek: 7,
+        feedDays: ["daily"],
         feedTime: "09:00",
         dailyStoryDrafts: 1,
         storyTime: "09:30",
