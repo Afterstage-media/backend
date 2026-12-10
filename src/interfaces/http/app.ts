@@ -9,6 +9,7 @@ import {
   ContentIdempotentOperationError,
   ContentManager,
   DuplicateContentError,
+  InstagramPublicationGuardError,
 } from "../../application/content-manager.js";
 import { PlatformManager } from "../../application/platform-manager.js";
 import { contentStatuses, type ContentItem } from "../../domain/content/types.js";
@@ -2963,7 +2964,7 @@ export const createApp = async (
     const status =
       error instanceof SessionVerificationUnavailable
         ? 503
-        : error instanceof SocialSeriesConflictError
+        : error instanceof SocialSeriesConflictError || error instanceof InstagramPublicationGuardError
           ? 409
           : error instanceof PromotionIdempotencyConflictError
             ? 409
@@ -2989,14 +2990,19 @@ export const createApp = async (
       error:
         error instanceof SocialSeriesConflictError
           ? "social_series_conflict"
-          : production
+          : production && !(error instanceof InstagramPublicationGuardError)
             ? status === 400
               ? "Solicitud inválida"
               : status === 404
                 ? "Recurso no encontrado"
                 : "No se pudo procesar la solicitud"
             : error.message,
-      code: error instanceof SocialSeriesConflictError ? "SOCIAL_SERIES_CONFLICT" : undefined,
+      code:
+        error instanceof SocialSeriesConflictError
+          ? "SOCIAL_SERIES_CONFLICT"
+          : error instanceof InstagramPublicationGuardError
+            ? `INSTAGRAM_PUBLICATION_${error.outcome.toUpperCase()}`
+            : undefined,
       details: production ? undefined : error instanceof ZodError ? error.issues : undefined,
     });
   };

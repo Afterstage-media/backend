@@ -67,6 +67,18 @@ export class InstagramPhotoRightsBlockedError extends Error {
   }
 }
 
+export class InstagramPublicationGuardError extends Error {
+  constructor(readonly outcome: "in_progress" | "already_published" | "uncertain") {
+    const messages = {
+      in_progress: "La publicación de Instagram está en curso. Esperá su resultado antes de volver a intentar.",
+      already_published: "Instagram ya publicó esta nota. No se volverá a enviar desde el flujo normal.",
+      uncertain: "El resultado de Instagram es incierto. Revisá la cuenta antes de intentar otra publicación.",
+    };
+    super(messages[outcome]);
+    this.name = "InstagramPublicationGuardError";
+  }
+}
+
 const markPhotoRightsPending = (asset: ContentItem["assets"][number]) =>
   asset.photoRights
     ? { ...asset, photoRights: { ...asset.photoRights, review: { status: "pending" as const } } }
@@ -1156,6 +1168,15 @@ export class ContentManager {
   async update(id: string, input: unknown): Promise<ContentItem> {
     const current = await this.required(id);
     const patch = parsePatch(contentInputSchema, input);
+    if (current.status === "publishing") {
+      if (current.channels.includes("instagram")) throw new InstagramPublicationGuardError("in_progress");
+      throw new Error("No se puede editar el contenido mientras se está publicando");
+    }
+    if (current.status === "published" && patch.scheduledAt !== undefined) {
+      throw new Error(
+        "La nota ya se publicó; reprogramarla no crea una nueva publicación. Usá el flujo deliberado de recompartir.",
+      );
+    }
     if (patch.visualSource !== undefined)
       throw new Error("El origen visual solo puede definirlo un flujo editorial del servidor");
     if (patch.assets) patch.assets = patch.assets.map(markPhotoRightsPending);
@@ -1181,8 +1202,15 @@ export class ContentManager {
     if (resultingStatus === "scheduled" && !resultingSchedule) {
       throw new Error("El contenido programado necesita fecha y hora");
     }
-    const updated = await this.store.update(id, patch);
-    if (!updated) throw new Error("Contenido no encontrado");
+    const updated = await this.store.updateIfStatus(id, current.status, patch);
+    if (!updated) {
+      const latest = await this.store.get(id);
+      if (!latest) throw new Error("Contenido no encontrado");
+      if (latest.status === "publishing" && latest.channels.includes("instagram")) {
+        throw new InstagramPublicationGuardError("in_progress");
+      }
+      throw new Error("El contenido cambió mientras lo editabas. Volvé a cargarlo antes de guardar.");
+    }
     return updated;
   }
 
@@ -1381,11 +1409,26 @@ export class ContentManager {
 
   private async publishContent(id: string, dryRun: boolean, hasAdminDecision: boolean): Promise<ContentItem> {
     const current = await this.required(id);
+    if (current.status === "published" && current.channels.includes("instagram") && current.remoteIds.instagram) {
+      throw new InstagramPublicationGuardError("already_published");
+    }
+    if (
+      current.instagramPublicationState === "uncertain" ||
+      current.instagramPublicationState === "attempting" ||
+      (current.channels.includes("instagram") && current.containerId && !current.instagramPublicationState)
+    ) {
+      throw new InstagramPublicationGuardError("uncertain");
+    }
+    if (
+      (current.instagramPublicationState === "published" || current.remoteIds.instagram) &&
+      current.status !== "published"
+    ) {
+      throw new InstagramPublicationGuardError("already_published");
+    }
     if (hasAdminDecision) {
       if (current.channels.length !== 1 || current.channels[0] !== "instagram") {
         throw new Error("La decisión manual admite únicamente piezas destinadas a Instagram");
       }
-      if (current.status === "published" && current.remoteIds.instagram) return current;
       if (current.containerId || current.publishedMediaId || current.remoteIds.instagram) {
         throw new Error("Ya existe un intento de Instagram. Confirmá su resultado antes de volver a enviar");
       }
@@ -1421,11 +1464,39 @@ export class ContentManager {
       return current;
     }
     const claimed = await this.store.claimForPublishing(id);
-    if (!claimed) throw new Error("La publicación ya está en proceso o no se puede reclamar");
+    if (!claimed) {
+      const latest = await this.required(id);
+      if (latest.status === "published" && latest.remoteIds.instagram) {
+        throw new InstagramPublicationGuardError("already_published");
+      }
+      if (
+        latest.instagramPublicationState === "uncertain" ||
+        latest.instagramPublicationState === "attempting" ||
+        (latest.channels.includes("instagram") && latest.containerId && !latest.instagramPublicationState)
+      ) {
+        throw new InstagramPublicationGuardError("uncertain");
+      }
+      if (latest.instagramPublicationState === "published" || latest.remoteIds.instagram) {
+        throw new InstagramPublicationGuardError("already_published");
+      }
+      if (latest.status === "publishing") throw new InstagramPublicationGuardError("in_progress");
+      throw new Error("La publicación ya está en proceso o no se puede reclamar");
+    }
     try {
-      const remote = await this.publisher.publish(claimed, dryRun, async (containerId) => {
-        await this.store.update(id, { containerId, lastError: null });
-      });
+      const remote = await this.publisher.publish(
+        claimed,
+        dryRun,
+        async (containerId) => {
+          await this.store.update(id, { containerId, lastError: null });
+        },
+        async () => {
+          const marked = await this.store.markInstagramPublishAttempt(id);
+          if (!marked) throw new Error("No se pudo reservar el envío de Instagram; no se llamó a Meta");
+        },
+        async (mediaId) => {
+          await this.store.recordInstagramPublishSuccess(id, mediaId);
+        },
+      );
       const remoteIds = Object.fromEntries(
         Object.entries(remote).filter(([key]) => key === "instagram" || key === "facebook"),
       ) as ContentItem["remoteIds"];
@@ -1448,9 +1519,22 @@ export class ContentManager {
     } catch (error) {
       const attempts = (claimed.attempts ?? 0) + 1;
       const message = (error as Error).message;
+      const latest = await this.store.get(id);
+      const instagramState = latest?.instagramPublicationState;
+      const outcomeUnsafe = instagramState === "attempting" || instagramState === "published";
+      if (instagramState === "attempting") {
+        await this.store.update(id, { instagramPublicationState: "uncertain" });
+      }
+      const safeMessage =
+        instagramState === "published"
+          ? "Instagram ya publicó esta nota, pero falló otro paso del envío. No se reintentará para evitar duplicados."
+          : outcomeUnsafe
+            ? "No se pudo confirmar la respuesta de Instagram. El resultado es incierto; revisá la cuenta antes de reintentar."
+            : message;
       const retryable =
+        !outcomeUnsafe &&
         !usesAdminDecision &&
-        !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(message) &&
+        !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(safeMessage) &&
         attempts < 5;
       const retryAt = retryable
         ? new Date(Date.now() + [30, 120, 300, 900][Math.min(attempts - 1, 3)]! * 1000).toISOString()
@@ -1460,8 +1544,11 @@ export class ContentManager {
         scheduledAt: retryAt,
         nextAttemptAt: retryAt,
         attempts,
-        lastError: message,
+        lastError: safeMessage,
       });
+      if (outcomeUnsafe) {
+        throw new InstagramPublicationGuardError(instagramState === "published" ? "already_published" : "uncertain");
+      }
       throw error;
     }
   }

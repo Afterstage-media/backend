@@ -164,6 +164,7 @@ export type ContentItem = ContentInput & {
   nextAttemptAt: string | null;
   containerId: string | null;
   publishedMediaId: string | null;
+  instagramPublicationState?: "attempting" | "uncertain" | "published" | null;
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;
 };

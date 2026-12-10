@@ -330,6 +330,7 @@ export class MongoContentStore implements ContentRepository {
           | "nextAttemptAt"
           | "containerId"
           | "publishedMediaId"
+          | "instagramPublicationState"
           | "instagramMetrics"
         >
       >,
@@ -345,13 +346,45 @@ export class MongoContentStore implements ContentRepository {
     return this.get(id);
   }
 
+  async updateIfStatus(
+    id: string,
+    expectedStatus: ContentItem["status"],
+    patch: ContentPatch &
+      Partial<
+        Pick<
+          ContentItem,
+          | "remoteIds"
+          | "publishedAt"
+          | "lastError"
+          | "attempts"
+          | "nextAttemptAt"
+          | "containerId"
+          | "publishedMediaId"
+          | "instagramPublicationState"
+          | "instagramMetrics"
+        >
+      >,
+  ): Promise<ContentItem | undefined> {
+    const values = cleanPatch({
+      ...patch,
+      ...(patch.title ? { slug: slugify(patch.title) } : {}),
+      updatedAt: timestamps(),
+    });
+    const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
+    return result.matchedCount === 1 ? this.get(id) : undefined;
+  }
+
   async remove(id: string): Promise<boolean> {
     return (await this.collection.deleteOne({ _id: id })).deletedCount === 1;
   }
 
   async claimForPublishing(id: string): Promise<ContentItem | undefined> {
     const result = await this.collection.findOneAndUpdate(
-      { _id: id, status: { $in: ["approved", "scheduled", "failed"] } },
+      {
+        _id: id,
+        status: { $in: ["approved", "scheduled", "failed"] },
+        $or: [{ instagramPublicationState: null }, { instagramPublicationState: { $exists: false } }],
+      },
       {
         $set: { status: "publishing", updatedAt: timestamps() },
         $setOnInsert: { attempts: 0 },
@@ -359,6 +392,33 @@ export class MongoContentStore implements ContentRepository {
       { returnDocument: "after" },
     );
     return result ? this.fromDocument(result) : undefined;
+  }
+
+  async markInstagramPublishAttempt(id: string): Promise<boolean> {
+    const result = await this.collection.updateOne(
+      {
+        _id: id,
+        status: "publishing",
+        $or: [{ instagramPublicationState: null }, { instagramPublicationState: { $exists: false } }],
+      },
+      { $set: { instagramPublicationState: "attempting", updatedAt: timestamps() } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async recordInstagramPublishSuccess(id: string, mediaId: string): Promise<void> {
+    const result = await this.collection.updateOne(
+      { _id: id },
+      {
+        $set: {
+          instagramPublicationState: "published",
+          "remoteIds.instagram": mediaId,
+          publishedMediaId: mediaId,
+          updatedAt: timestamps(),
+        },
+      },
+    );
+    if (result.matchedCount !== 1) throw new Error("Contenido no encontrado al guardar la publicación de Instagram");
   }
 
   async beginInstagramRepost(
