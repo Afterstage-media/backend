@@ -324,6 +324,156 @@ test("reclama una publicación para evitar duplicados concurrentes", async (cont
   assert.equal(results.filter((result) => result.status === "rejected").length, 1);
 });
 
+test("dos rutas concurrentes comparten el claim durable y envían Instagram una sola vez", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-race-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  let release!: () => void;
+  let started!: () => void;
+  const publishingStarted = new Promise<void>((resolve) => (started = resolve));
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const publisher = {
+    publish: async (_item: any, _dryRun: boolean, onContainer: any, onAttempt: any, onPublished: any) => {
+      calls += 1;
+      await onContainer("container-1");
+      await onAttempt();
+      started();
+      await held;
+      await onPublished("media-1");
+      return { instagram: "media-1", containerId: "container-1" };
+    },
+  } as unknown as MetaPublisher;
+  const first = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const second = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const item = await first.create({
+    title: "Carrera de publicación",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+  });
+  await first.update(item.id, { status: "review" });
+  await first.update(item.id, { status: "approved" });
+
+  const firstRequest = first.publishInstagramOnAdminDecision(item.id);
+  await publishingStarted;
+  const competingRequest = second.publishInstagramOnAdminDecision(item.id);
+  release();
+  const results = await Promise.allSettled([firstRequest, competingRequest]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  assert.equal(calls, 1);
+  assert.equal((await first.required(item.id)).remoteIds.instagram, "media-1");
+});
+
+test("un timeout después de iniciar media_publish queda incierto y el scheduler no reintenta", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-timeout-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = {
+    token: process.env.META_ACCESS_TOKEN,
+    account: process.env.META_INSTAGRAM_ACCOUNT_ID,
+    fetch: globalThis.fetch,
+  };
+  process.env.META_ACCESS_TOKEN = "fixture-token";
+  process.env.META_INSTAGRAM_ACCOUNT_ID = "fixture-account";
+  const requests: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    requests.push(`${init?.method ?? "GET"} ${url}`);
+    if (url.endsWith("/fixture-account/media") && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: "container-timeout" }), { status: 200 });
+    }
+    if (url.includes("/container-timeout?fields=status_code")) {
+      return new Response(JSON.stringify({ status_code: "FINISHED" }), { status: 200 });
+    }
+    if (url.endsWith("/fixture-account/media_publish")) {
+      throw new Error("socket timeout after simulated Meta acceptance");
+    }
+    throw new Error(`Unexpected fixture request: ${url}`);
+  }) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = previous.fetch;
+    if (previous.token === undefined) delete process.env.META_ACCESS_TOKEN;
+    else process.env.META_ACCESS_TOKEN = previous.token;
+    if (previous.account === undefined) delete process.env.META_INSTAGRAM_ACCOUNT_ID;
+    else process.env.META_INSTAGRAM_ACCOUNT_ID = previous.account;
+  });
+  const publisher = new MetaPublisher({
+    resolveAssets: async (value: any) => value,
+    validateAssets: async () => undefined,
+  } as any);
+  const manager = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const item = await manager.create({
+    title: "Timeout ambiguo",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+
+  await assert.rejects(
+    () => manager.publishInstagramOnAdminDecision(item.id),
+    /resultado de Instagram es incierto.*revisá la cuenta/i,
+  );
+  const uncertain = await manager.required(item.id);
+  assert.equal(uncertain.instagramPublicationState, "uncertain");
+  assert.equal(uncertain.status, "failed");
+  assert.equal(uncertain.nextAttemptAt, null);
+  await manager.publishDue();
+  await assert.rejects(() => manager.publishInstagramOnAdminDecision(item.id), /resultado de Instagram es incierto/i);
+  assert.equal(requests.filter((request) => request.includes("/media_publish")).length, 1);
+});
+
+test("un intento legado con containerId se revisa antes de permitir otro media_publish", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-legacy-container-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        calls += 1;
+        return { instagram: "duplicate-risk" };
+      },
+    } as unknown as MetaPublisher,
+  );
+  const item = await manager.create({
+    title: "Revisar intento anterior",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+  await manager.store.update(item.id, { status: "failed", containerId: "container-from-old-attempt" });
+
+  await assert.rejects(() => manager.publish(item.id), /resultado de Instagram es incierto/i);
+  assert.equal(calls, 0);
+});
+
+test("una nota ya publicada no se puede reprogramar para volver a enviarla", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-reschedule-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const publisher = {
+    publish: async (_item: any, _dryRun: boolean, _onContainer: any, onAttempt: any, onPublished: any) => {
+      await onAttempt();
+      await onPublished("media-existing");
+      return { instagram: "media-existing", containerId: "container-existing" };
+    },
+  } as unknown as MetaPublisher;
+  const manager = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const item = await manager.create({
+    title: "Nota que ya salió",
+    channels: ["instagram"],
+    assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+  await manager.publishInstagramOnAdminDecision(item.id);
+  await assert.rejects(
+    () => manager.update(item.id, { scheduledAt: new Date(Date.now() + 60_000).toISOString() }),
+    /La nota ya se publicó/i,
+  );
+});
+
 test("bloquea el recompartido de Instagram cuando faltan derechos aprobados", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-repost-instagram-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
