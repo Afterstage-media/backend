@@ -143,7 +143,7 @@ test("publica una vez por decisión manual y no inventa una aprobación de la im
   assert.equal(published.status, "published");
   assert.equal(published.remoteIds.instagram, "manual-remote-id");
   assert.equal(published.assets[0]?.photoRights, undefined);
-  assert.equal((await manager.publishInstagramOnAdminDecision(item.id)).remoteIds.instagram, "manual-remote-id");
+  await assert.rejects(() => manager.publishInstagramOnAdminDecision(item.id), /Instagram ya publicó esta nota/i);
   assert.equal(calls, 1);
 });
 

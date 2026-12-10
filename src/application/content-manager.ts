@@ -1399,7 +1399,7 @@ export class ContentManager {
   private async publishContent(id: string, dryRun: boolean, hasAdminDecision: boolean): Promise<ContentItem> {
     const current = await this.required(id);
     if (current.status === "published" && current.channels.includes("instagram") && current.remoteIds.instagram) {
-      return current;
+      throw new InstagramPublicationGuardError("already_published");
     }
     if (
       current.instagramPublicationState === "uncertain" ||
@@ -1418,7 +1418,6 @@ export class ContentManager {
       if (current.channels.length !== 1 || current.channels[0] !== "instagram") {
         throw new Error("La decisión manual admite únicamente piezas destinadas a Instagram");
       }
-      if (current.status === "published" && current.remoteIds.instagram) return current;
       if (current.containerId || current.publishedMediaId || current.remoteIds.instagram) {
         throw new Error("Ya existe un intento de Instagram. Confirmá su resultado antes de volver a enviar");
       }
@@ -1456,7 +1455,9 @@ export class ContentManager {
     const claimed = await this.store.claimForPublishing(id);
     if (!claimed) {
       const latest = await this.required(id);
-      if (latest.status === "published" && latest.remoteIds.instagram) return latest;
+      if (latest.status === "published" && latest.remoteIds.instagram) {
+        throw new InstagramPublicationGuardError("already_published");
+      }
       if (
         latest.instagramPublicationState === "uncertain" ||
         latest.instagramPublicationState === "attempting" ||
