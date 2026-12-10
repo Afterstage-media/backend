@@ -183,15 +183,28 @@ test("si Openverse no tiene una coincidencia clara conserva la placa tipográfic
 test("el monitor propio evita hechos recientes en cola aunque tengan otro titular y sigue con otro artista", async () => {
   const templates = new MemorySocialTemplateStore();
   await templates.init();
-  const duki = article("Duki presenta su gira por las 23 provincias", "duki-gira", "https://afterstage.ar/notas/duki-gira?utm_source=ig");
-  const published = { ...article("Duki: 23 fechas, una sola gira", "duki-23"), status: "published", remoteIds: { instagram: "ig-1" } };
+  const duki = article(
+    "Duki presenta su gira por las 23 provincias",
+    "duki-gira",
+    "https://afterstage.ar/notas/duki-gira?utm_source=ig",
+  );
+  const published = {
+    ...article("Duki: 23 fechas, una sola gira", "duki-23"),
+    status: "published",
+    remoteIds: { instagram: "ig-1" },
+  };
   const other = article("Bandalos Chinos anuncian nuevo álbum y fecha", "bandalos");
   const manager = {
     store: { findByIdempotencyKey: async () => undefined, list: async () => [published, duki, other] },
     searchPhotoCandidates: async () => [],
     prepareEditorialGraphic: async (_template: unknown, input: Record<string, unknown>) => ({ id: String(input.slug) }),
   } as unknown as ContentManager;
-  const result = await prepareInstagramEditorial(manager, {} as PressManager, templates, new Date("2026-11-26T15:00:00Z"));
+  const result = await prepareInstagramEditorial(
+    manager,
+    {} as PressManager,
+    templates,
+    new Date("2026-11-26T15:00:00Z"),
+  );
   assert.deepEqual(result, { result: "draft", id: "instagram-editorial-2026-11-26" });
   assert.equal((await manager.store.list())[2]?.title, "Bandalos Chinos anuncian nuevo álbum y fecha");
 });
