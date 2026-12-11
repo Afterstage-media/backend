@@ -92,6 +92,7 @@ import {
 } from "../http/security.js";
 import { log } from "../http/logger.js";
 import type { AiNewsManager } from "../../application/ai-news-manager.js";
+import { splitEditorialAutomationRuns } from "../../application/editorial-scheduler.js";
 import { aiAnalysisSchema, sourceInputSchema } from "../../domain/ai-news/types.js";
 
 type McpExtra = { authInfo?: { scopes: string[]; extra?: Record<string, unknown> } };
@@ -775,7 +776,7 @@ export const createRemoteMcpServer = (
         timeZone: "America/Argentina/Buenos_Aires",
         action: "create_review_drafts_only",
         autoPublish: false,
-        lastRun: await aiNews!.weeklyAutomationStatus(),
+        lastRun: splitEditorialAutomationRuns((await aiNews!.weeklyAutomationStatus()) ?? []),
       });
     },
   );
