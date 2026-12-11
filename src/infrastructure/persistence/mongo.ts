@@ -209,14 +209,14 @@ class MongoAiNewsStore implements AiNewsStore {
     );
   }
   async weeklyRunStatus(): ReturnType<NonNullable<AiNewsStore["weeklyRunStatus"]>> {
-    const latest = await this.automation.find().sort({ _id: -1 }).limit(1).next();
-    if (!latest) return null;
-    return {
-      week: String(latest._id),
-      status: String(latest.status ?? "unknown"),
-      completedAt: typeof latest.completedAt === "string" ? latest.completedAt : null,
-      notes: Array.isArray(latest.notes) ? (latest.notes as Array<{ id: string; title: string; index?: number }>) : [],
-    };
+    const runs = await this.automation.find().sort({ _id: -1 }).limit(14).toArray();
+    if (!runs.length) return null;
+    return runs.map((run) => ({
+      week: String(run._id),
+      status: String(run.status ?? "unknown"),
+      completedAt: typeof run.completedAt === "string" ? run.completedAt : null,
+      notes: Array.isArray(run.notes) ? (run.notes as Array<{ id: string; title: string; index?: number }>) : [],
+    }));
   }
   async weeklyRunHistory(weekStartKey: string): ReturnType<NonNullable<AiNewsStore["weeklyRunHistory"]>> {
     const weekEnd = new Date(weekStartKey + "T12:00:00Z");

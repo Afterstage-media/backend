@@ -13,6 +13,7 @@ import { aiAnalysisSchema, aiCopySchema, aiWeeklyDigestSchema } from "../domain/
 import { GeminiClient } from "../infrastructure/integrations/gemini.js";
 import type { EditorialPressImage } from "../infrastructure/integrations/editorial-press-image.js";
 import { discoverEditorialPressVisual } from "./editorial-press-images.js";
+import type { EditorialAutomationRun } from "./editorial-scheduler.js";
 
 export const aiNewsEditorialGuidance = [
   "Escribí para un medio argentino de música, en español rioplatense natural: cercano, claro y periodístico, sin voz de comunicado ni lunfardo forzado.",
@@ -49,12 +50,7 @@ export interface AiNewsStore {
   saveWeeklyRunProgress?(weekKey: string, notes: EditorialRunNote[]): Promise<void>;
   completeWeeklyRun?(weekKey: string, notes: EditorialRunNote[]): Promise<void>;
   failWeeklyRun?(weekKey: string, errorType: string): Promise<void>;
-  weeklyRunStatus?(): Promise<{
-    week: string;
-    status: string;
-    completedAt: string | null;
-    notes: Array<{ id: string; title: string; index?: number }>;
-  } | null>;
+  weeklyRunStatus?(): Promise<EditorialAutomationRun[] | null>;
   weeklyRunHistory?(
     weekStartKey: string,
   ): Promise<Array<{ date: string; notes: Array<Omit<EditorialRunNote, "index"> & { index?: number }> }>>;

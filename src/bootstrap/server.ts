@@ -5,6 +5,7 @@ import { schedulerRun } from "../application/ops.js";
 import { prepareInstagramEditorial } from "../application/instagram-editorial.js";
 import { argentinaParts, scheduleDueRecurringStories } from "../application/recurring-story-publisher.js";
 import { refreshInstagramLoginToken } from "../application/instagram-token-refresher.js";
+import { isEditorialJobDue } from "../application/editorial-scheduler.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const {
@@ -51,6 +52,8 @@ app.listen(port, () => log("info", "server_started", { port }));
 
 const interval = Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000);
 let weeklyNewsCheckDate = "";
+let weeklyNewsAttemptsDate = "";
+let weeklyNewsAttempts = 0;
 let dailyNewsStoryCheckDate = "";
 let editorialDay = "";
 let metricsHour = "";
@@ -81,91 +84,109 @@ const timer = setInterval(
       if (
         aiNews &&
         socialTemplates &&
-        argentinaNow.getHours() === 9 &&
-        argentinaNow.getMinutes() < 5 &&
+        isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9) &&
         weeklyNewsCheckDate !== dateKey
       ) {
-        weeklyNewsCheckDate = dateKey;
+        if (weeklyNewsAttemptsDate !== dateKey) {
+          weeklyNewsAttemptsDate = dateKey;
+          weeklyNewsAttempts = 0;
+        }
         const template = await socialTemplates.findBySlug("noticia-musical");
         if (!template || template.outputType !== "post" || template.status !== "published") {
           log("warn", "ai_news_feed_template_unavailable", { correlationId: `editorial-news:${dateKey}` });
+          weeklyNewsCheckDate = dateKey;
         } else {
           let imageStatus = "not-generated";
-          const result = await aiNews.runWeeklyDrafts(
-            async (input) => {
-              imageStatus = input.imageStatus;
-              const notes = [
-                "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
-                input.photo
-                  ? "Imagen de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
-                  : "Visual pendiente: no se adjuntó una imagen verificada. No usar un reemplazo genérico.",
-                input.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl : "",
-                input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-              if (input.photo) {
-                const post = await manager.prepareEditorialPressGraphic(
-                  template,
-                  {
-                    title: input.title,
-                    summary: input.summary,
-                    body: input.body,
-                    instagramCopy: input.instagramCopy,
-                    tags: [...input.tags, "Derechos pendientes de revisión"],
-                    source: input.source,
-                    sourceLabel: input.sourceLabel,
-                    notes,
-                    idempotencyKey: input.idempotencyKey,
-                  },
-                  input.photo,
-                );
-                return { id: post.id, title: post.title };
-              }
-              const pending = await manager.create({
-                type: "post",
-                title: input.title,
-                summary: input.summary,
-                body: input.body,
-                instagramCopy: input.instagramCopy,
-                tags: [...input.tags, "Visual pendiente"],
-                source: input.source,
-                notes,
-                status: "draft",
-                channels: ["instagram"],
-                author: "Afterstage",
-                idempotencyKey: input.idempotencyKey,
-                socialTemplateId: template.id,
-                socialTemplateVersion: template.templateVersion,
-                socialTemplateData: {
-                  headline: input.title,
-                  summary: input.summary,
-                  context: input.summary,
-                  source: input.sourceLabel,
-                },
-              });
-              return { id: pending.id, title: pending.title };
-            },
-            `editorial-news:${dateKey}`,
-            new Date(),
-            recentEditorialContent,
-          );
-          if (result.ran)
-            log("info", "ai_news_editorial_draft_created", {
+          try {
+            log("info", "ai_news_feed_job_started", {
               correlationId: `editorial-news:${dateKey}`,
-              date: result.week,
-              count: result.drafts.length,
-              imageStatus,
+              attempt: weeklyNewsAttempts + 1,
               timeZone: "America/Argentina/Buenos_Aires",
             });
+            const result = await aiNews.runWeeklyDrafts(
+              async (input) => {
+                imageStatus = input.imageStatus;
+                const notes = [
+                  "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
+                  input.photo
+                    ? "Imagen de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
+                    : "Visual pendiente: no se adjuntó una imagen verificada. No usar un reemplazo genérico.",
+                  input.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl : "",
+                  input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                if (input.photo) {
+                  const post = await manager.prepareEditorialPressGraphic(
+                    template,
+                    {
+                      title: input.title,
+                      summary: input.summary,
+                      body: input.body,
+                      instagramCopy: input.instagramCopy,
+                      tags: [...input.tags, "Derechos pendientes de revisión"],
+                      source: input.source,
+                      sourceLabel: input.sourceLabel,
+                      notes,
+                      idempotencyKey: input.idempotencyKey,
+                    },
+                    input.photo,
+                  );
+                  return { id: post.id, title: post.title };
+                }
+                const pending = await manager.create({
+                  type: "post",
+                  title: input.title,
+                  summary: input.summary,
+                  body: input.body,
+                  instagramCopy: input.instagramCopy,
+                  tags: [...input.tags, "Visual pendiente"],
+                  source: input.source,
+                  notes,
+                  status: "draft",
+                  channels: ["instagram"],
+                  author: "Afterstage",
+                  idempotencyKey: input.idempotencyKey,
+                  socialTemplateId: template.id,
+                  socialTemplateVersion: template.templateVersion,
+                  socialTemplateData: {
+                    headline: input.title,
+                    summary: input.summary,
+                    context: input.summary,
+                    source: input.sourceLabel,
+                  },
+                });
+                return { id: pending.id, title: pending.title };
+              },
+              `editorial-news:${dateKey}`,
+              new Date(),
+              recentEditorialContent,
+            );
+            if (result.ran)
+              log("info", "ai_news_editorial_draft_created", {
+                correlationId: `editorial-news:${dateKey}`,
+                date: result.week,
+                count: result.drafts.length,
+                imageStatus,
+                timeZone: "America/Argentina/Buenos_Aires",
+              });
+            weeklyNewsCheckDate = dateKey;
+          } catch (error) {
+            weeklyNewsAttempts += 1;
+            log("warn", "ai_news_feed_job_failed", {
+              correlationId: `editorial-news:${dateKey}`,
+              attempt: weeklyNewsAttempts,
+              exhausted: weeklyNewsAttempts >= 3,
+              errorType: error instanceof Error ? error.name : "UnknownError",
+            });
+            if (weeklyNewsAttempts >= 3) weeklyNewsCheckDate = dateKey;
+          }
         }
       }
       if (
         aiNews &&
         socialTemplates &&
-        argentinaNow.getHours() === 9 &&
-        argentinaNow.getMinutes() >= 30 &&
-        argentinaNow.getMinutes() < 35 &&
+        isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9, 30) &&
         dailyNewsStoryCheckDate !== dateKey
       ) {
         dailyNewsStoryCheckDate = dateKey;
