@@ -355,6 +355,7 @@ export class AiNewsManager {
       source: string;
       sourceLabel: string;
       photo: EditorialPressImage | null;
+      additionalPhotos?: EditorialPressImage[];
       pressKitUrl?: string;
       suggestedImageUrl?: string;
       imageStatus: "press-image-attached-rights-pending" | "awaiting-cleared-press-image";

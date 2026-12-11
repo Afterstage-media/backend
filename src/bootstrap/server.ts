@@ -132,6 +132,7 @@ const timer = setInterval(
                       carouselSlides: input.carouselSlides,
                     },
                     input.photo,
+                    input.additionalPhotos,
                   );
                   return { id: post.id, title: post.title };
                 }

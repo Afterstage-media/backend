@@ -458,6 +458,7 @@ export class ContentManager {
       carouselSlides: Array<{ title: string; body: string }>;
     },
     photo: EditorialPressImage,
+    additionalPhotos: EditorialPressImage[] = [],
   ): Promise<ContentItem> {
     if (template.status !== "published" || !template.channels.includes("instagram"))
       throw new Error("La novedad necesita una plantilla de Instagram publicada");
@@ -465,6 +466,17 @@ export class ContentManager {
       throw new Error(
         "El carrusel editorial necesita entre dos y cuatro láminas de contexto además de la foto de portada",
       );
+    if (additionalPhotos.length > 1)
+      throw new Error("El carrusel editorial admite una segunda imagen original como máximo");
+    const sourcePhotos = [photo, ...additionalPhotos].filter(
+      (candidate, index, all) =>
+        all.findIndex(
+          (other) =>
+            createHash("sha256").update(other.buffer).digest("hex") ===
+            createHash("sha256").update(candidate.buffer).digest("hex"),
+        ) === index,
+    );
+    const contextSlides = copy.carouselSlides.slice(0, 5 - sourcePhotos.length);
     const values: Record<string, string> = {
       headline: copy.title,
       summary: copy.summary,
@@ -481,12 +493,12 @@ export class ContentManager {
     }
     if (!data[template.slides[0]?.titleField ?? "headline"])
       throw new Error("La plantilla no tiene un campo de titular compatible");
-    const provenance = [
-      `Imagen original: ${photo.imageUrl}`,
-      `Fuente de imagen: ${photo.sourcePageUrl}`,
-      `Crédito indicado por la fuente: ${photo.credit}`,
-      `Licencia/permiso configurado: ${photo.photoRights.license} ${photo.photoRights.licenseVersion} (${photo.photoRights.licenseUrl})`,
-    ].join(" · ");
+    const provenance = sourcePhotos
+      .map(
+        (sourcePhoto) =>
+          `Imagen original: ${sourcePhoto.imageUrl} · Fuente de imagen: ${sourcePhoto.sourcePageUrl} · Crédito indicado por la fuente: ${sourcePhoto.credit} · Licencia/permiso configurado: ${sourcePhoto.photoRights.license} ${sourcePhoto.photoRights.licenseVersion} (${sourcePhoto.photoRights.licenseUrl})`,
+      )
+      .join(" · ");
     const source = [copy.source, provenance].filter(Boolean).join(" · ").slice(0, 500);
     const notes = [
       copy.notes,
@@ -495,7 +507,11 @@ export class ContentManager {
     ]
       .filter(Boolean)
       .join(" ");
-    const editorialData = { ...data, carouselSlides: JSON.stringify(copy.carouselSlides) };
+    const editorialData = {
+      ...data,
+      carouselSlides: JSON.stringify(contextSlides),
+      photoUrls: JSON.stringify(sourcePhotos.map((sourcePhoto) => sourcePhoto.imageUrl)),
+    };
     const existing = await this.store.findByIdempotencyKey(copy.idempotencyKey);
     const payloadMatches =
       existing?.title === copy.title &&
@@ -526,16 +542,23 @@ export class ContentManager {
         }),
       ));
     if (draft.status !== "draft" || draft.assets.length) return draft;
-    const cover = await sharp(photo.buffer, { failOn: "error", limitInputPixels: 40_000_000 })
-      .rotate()
-      .resize(template.canvas.width, template.canvas.height, {
-        fit: "contain",
-        background: template.visualStyle.palette.background,
-      })
-      .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
-      .toBuffer();
+    const renderedPhotos = await Promise.all(
+      sourcePhotos.map(async (sourcePhoto) => ({
+        buffer: await sharp(sourcePhoto.buffer, { failOn: "error", limitInputPixels: 40_000_000 })
+          .rotate()
+          .resize(template.canvas.width, template.canvas.height, {
+            fit: "contain",
+            background: template.visualStyle.palette.background,
+          })
+          .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
+          .toBuffer(),
+        altText: sourcePhoto.altText,
+        credit: sourcePhoto.credit,
+        photoRights: sourcePhoto.photoRights,
+      })),
+    );
     const slideData = Object.fromEntries(
-      copy.carouselSlides.flatMap((slide, index) => [
+      contextSlides.flatMap((slide, index) => [
         [`carouselTitle${index}`, slide.title],
         [`carouselBody${index}`, slide.body],
       ]),
@@ -546,7 +569,7 @@ export class ContentManager {
         artworkSvg: "",
         outputType: "carousel",
         visualStyle: { ...template.visualStyle, layout: "type-poster" },
-        slides: copy.carouselSlides.map((_, index) => ({
+        slides: contextSlides.map((_, index) => ({
           eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
           titleField: `carouselTitle${index}`,
           bodyField: `carouselBody${index}`,
@@ -558,17 +581,12 @@ export class ContentManager {
       slideData,
     );
     const rendered = [
-      {
-        buffer: cover,
-        altText: photo.altText,
-        credit: photo.credit,
-        photoRights: photo.photoRights,
-      },
+      ...renderedPhotos,
       ...(await Promise.all(
         graphics.map(async (image, index) => ({
           ...image,
           buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
-          altText: `${copy.carouselSlides[index]!.title}. ${copy.carouselSlides[index]!.body}`,
+          altText: `${contextSlides[index]!.title}. ${contextSlides[index]!.body}`,
         })),
       )),
     ];
@@ -579,7 +597,10 @@ export class ContentManager {
     }));
     const updated = await this.store.update(draft.id, {
       assets: prefixedAssets,
-      socialSlides: [{ text: "Foto original de portada", source: prefixedAssets[0]! }],
+      socialSlides: renderedPhotos.map((sourcePhoto, index) => ({
+        text: sourcePhoto.altText,
+        source: prefixedAssets[index]!,
+      })),
       photographer: photo.credit,
       visualSource: "photograph",
       socialTemplateId: template.id,
