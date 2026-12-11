@@ -872,6 +872,22 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   const image = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#777" } })
     .jpeg()
     .toBuffer();
+  const secondImage = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#147" } })
+    .jpeg()
+    .toBuffer();
+  const secondPhotoRights = {
+    ...photoRights,
+    sourceUrl: "https://label.example/images/artist-stage.jpg",
+    evidenceUrl: "https://label.example/second-release",
+  };
+  const secondPhoto = {
+    buffer: secondImage,
+    imageUrl: "https://label.example/images/artist-stage.jpg",
+    sourcePageUrl: "https://label.example/second-release",
+    altText: "La banda durante otra toma de la sesión oficial.",
+    credit: "Foto de prensa de prueba 2",
+    photoRights: secondPhotoRights,
+  };
   const carousel = await manager.prepareEditorialPressGraphic(
     template,
     {
@@ -897,14 +913,17 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
       credit: "Foto de prensa de prueba",
       photoRights,
     },
+    [secondPhoto],
   );
   assert.equal(carousel.type, "carousel");
   assert.equal(carousel.status, "draft");
-  assert.equal(carousel.assets.length, 3);
+  assert.equal(carousel.assets.length, 4);
   assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
   assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
   assert.equal(carousel.assets[0]!.photoRights?.review.status, "pending");
-  assert.equal(carousel.socialSlides?.length, 1);
+  assert.match(carousel.assets[1]!.altText, /otra toma de la sesión/);
+  assert.equal(carousel.assets[1]!.photoRights?.review.status, "pending");
+  assert.equal(carousel.socialSlides?.length, 2);
   assert.deepEqual(await new MetaPublisher().publish(carousel, true), { instagram: `dry-run-${carousel.id}` });
   for (const asset of carousel.assets) {
     const metadata = await sharp(path.join(directory, asset.localPath)).metadata();
@@ -937,9 +956,10 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
       credit: "Foto de prensa de prueba",
       photoRights,
     },
+    [secondPhoto],
   );
   assert.equal(replay.id, carousel.id);
-  assert.equal((await manager.required(carousel.id)).assets.length, 3);
+  assert.equal((await manager.required(carousel.id)).assets.length, 4);
 });
 
 test("un borrador sin foto real no se puede publicar y solo se libera al adjuntar una foto para revisar", async (context) => {

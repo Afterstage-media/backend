@@ -872,7 +872,12 @@ export const createRemoteMcpServer = (
         );
       const post =
         template && compatibleTemplate && news.photo
-          ? await manager.prepareEditorialPressGraphic(template, { ...news, idempotencyKey: key, notes }, news.photo)
+          ? await manager.prepareEditorialPressGraphic(
+              template,
+              { ...news, idempotencyKey: key, notes },
+              news.photo,
+              news.additionalPhotos,
+            )
           : template && compatibleTemplate
             ? await manager.prepareEditorialGraphic(
                 template,

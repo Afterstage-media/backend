@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import sharp from "sharp";
@@ -250,12 +251,19 @@ export async function discoverEditorialPressVisual(
     now?: () => Date;
     driveKey?: string;
   } = {},
-): Promise<{ photo: EditorialPressImage | null; pressKitUrl?: string; suggestedImageUrl?: string }> {
+): Promise<{
+  photo: EditorialPressImage | null;
+  additionalPhotos?: EditorialPressImage[];
+  pressKitUrl?: string;
+  suggestedImageUrl?: string;
+}> {
   const policies = options.policies ?? editorialPressImagePolicies();
   const driveKey = options.driveKey ?? process.env.EDITORIAL_PRESS_DRIVE_API_KEY;
   const pending: { photo: null; pressKitUrl?: string; suggestedImageUrl?: string } = { photo: null };
   const fetcher = options.fetcher ?? fetch;
   const verifyPublicUrl = options.verifyPublicUrl ?? assertEditorialPublicUrl;
+  const photos: EditorialPressImage[] = [];
+  const imageHashes = new Set<string>();
   for (const item of items.slice(0, 6)) {
     try {
       const pageUrl = new URL(item.url);
@@ -334,15 +342,28 @@ export async function discoverEditorialPressVisual(
         contextType: "artist_or_subject",
         documentaryPhotograph: false,
       });
-      return {
-        ...(kit ? { pressKitUrl: kit.href } : {}),
-        photo: { buffer, sourcePageUrl: pageUrl.href, imageUrl, altText: altText.slice(0, 500), credit, photoRights },
-      };
+      const digest = createHash("sha256").update(buffer).digest("hex");
+      if (!imageHashes.has(digest)) {
+        imageHashes.add(digest);
+        photos.push({
+          buffer,
+          sourcePageUrl: pageUrl.href,
+          imageUrl,
+          altText: altText.slice(0, 500),
+          credit,
+          photoRights,
+        });
+      }
+      if (photos.length >= 2) break;
     } catch {
       // An unavailable or malformed source is not a reason to use an unverified image.
     }
   }
-  return pending;
+  return {
+    ...pending,
+    photo: photos[0] ?? null,
+    ...(photos.length > 1 ? { additionalPhotos: photos.slice(1) } : {}),
+  };
 }
 
 export async function findEditorialPressImage(

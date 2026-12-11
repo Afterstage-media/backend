@@ -73,6 +73,43 @@ test("solo toma og:image de host aprobado y conserva el crédito y la licencia c
   assert.deepEqual(seen, [item.url, "https://images.example/press.jpg"]);
 });
 
+test("conserva una segunda imagen original solo cuando su archivo es distinto", async () => {
+  const originalOne = await sharp({ create: { width: 800, height: 600, channels: 3, background: "#7a35ff" } })
+    .png()
+    .toBuffer();
+  const originalTwo = await sharp({ create: { width: 800, height: 600, channels: 3, background: "#ff357a" } })
+    .png()
+    .toBuffer();
+  const secondItem = { ...item, id: "news-id-2", url: "https://press.example/news/2" };
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === item.url) {
+      return new Response(
+        '<meta property="og:image" content="https://images.example/press-1.jpg"><meta property="og:image:credit" content="Label Press"><meta property="og:image:alt" content="La banda en la primera foto.">',
+        { headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === secondItem.url) {
+      return new Response(
+        '<meta property="og:image" content="https://images.example/press-2.jpg"><meta property="og:image:credit" content="Label Press"><meta property="og:image:alt" content="La banda en la segunda foto.">',
+        { headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url.endsWith("press-1.jpg")) return new Response(originalOne, { headers: { "content-type": "image/png" } });
+    return new Response(originalTwo, { headers: { "content-type": "image/png" } });
+  };
+  const visual = await discoverEditorialPressVisual([item, secondItem], "Novedad", {
+    policies: [policy],
+    fetcher,
+    verifyPublicUrl: async () => undefined,
+  });
+  assert.equal(visual.photo?.imageUrl, "https://images.example/press-1.jpg");
+  assert.equal(visual.additionalPhotos?.length, 1);
+  assert.equal(visual.additionalPhotos?.[0]?.imageUrl, "https://images.example/press-2.jpg");
+  assert.equal(visual.additionalPhotos?.[0]?.altText, "La banda en la segunda foto.");
+  assert.equal(visual.additionalPhotos?.[0]?.photoRights.evidenceUrl, secondItem.url);
+});
+
 test("no usa la imagen si la fuente no declara un crédito", async () => {
   const fetcher: typeof fetch = async () =>
     new Response('<meta property="og:image" content="https://images.example/press.jpg">', {
