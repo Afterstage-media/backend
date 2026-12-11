@@ -318,6 +318,10 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
                     articleBody: "La ceremonia previa de los Grammy 2027 se verá en vivo por Disney+.",
                     instagramPost: "La previa de los Grammy 2027 tiene nueva pantalla.",
                     stories: ["La Premiere Ceremony llega a Disney+ por primera vez."],
+                    carouselSlides: [
+                      { title: "La fecha", body: "La ceremonia será el 7 de febrero." },
+                      { title: "La transmisión", body: "Disney+ la emitirá en vivo y en exclusiva." },
+                    ],
                     hashtags: ["Grammys2027", "DisneyPlus", "Musica"],
                     imageRecommendation: {
                       kind: "brand_graphic",
@@ -482,6 +486,10 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
       articleSummary: "Presentación en Buenos Aires",
       articleBody: "La banda presentará su nuevo álbum en Buenos Aires.",
       instagramPost: "Bandalos Chinos presentan su nuevo álbum en Buenos Aires.",
+      carouselSlides: [
+        { title: "La presentación", body: "El grupo mostrará el álbum en Buenos Aires." },
+        { title: "El estreno", body: "La banda confirmó el lanzamiento del disco." },
+      ],
       hashtags: ["BandalosChinos"],
       imageRecommendation: { kind: "brand_graphic" },
     };
@@ -498,7 +506,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
   assert.equal(drafted, 1);
 });
 
-test("si todas las opciones carecen de visual autorizado el job diario no inventa ni guarda una nota", async (context) => {
+test("si no hay visual autorizado el job diario deja un borrador bloqueado para foto real", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
   context.after(() =>
@@ -513,6 +521,7 @@ test("si todas las opciones carecen de visual autorizado el job diario no invent
     weeklyRunHistory: async () => [],
   });
   const manager = new AiNewsManager(store) as any;
+  manager.discoverPressVisual = async () => ({ photo: null });
   const item: ScrapedItem = {
     id: "fixture",
     sourceId: "rss",
@@ -530,19 +539,26 @@ test("si todas las opciones carecen de visual autorizado el job diario no invent
     articleBody: "La banda confirma su disco.",
     instagramPost: "",
     hashtags: [],
+    carouselSlides: [
+      { title: "El lanzamiento", body: "La banda confirmó un nuevo disco." },
+      { title: "La presentación", body: "La fuente también informa una próxima fecha en vivo." },
+    ],
     imageRecommendation: { kind: "no_image" },
   });
   const result = await manager.runWeeklyDrafts(
-    async () => {
+    async (input: any) => {
       saved++;
-      return { id: "unexpected", title: "unexpected" };
+      assert.equal(input.photo, null);
+      assert.equal(input.imageStatus, "awaiting-cleared-press-image");
+      assert.equal(input.carouselSlides.length, 2);
+      return { id: "draft-photo-pending", title: input.title };
     },
     "fixture",
     new Date("2026-12-10T15:00:00Z"),
   );
-  assert.equal(result.drafts.length, 0);
-  assert.equal(result.reason, "no-fresh-story");
-  assert.equal(saved, 0);
+  assert.equal(result.drafts.length, 1);
+  assert.equal(result.drafts[0]!.id, "draft-photo-pending");
+  assert.equal(saved, 1);
 });
 
 test("integra RSS configurado cuando el buscador y otra fuente fallan y conserva el enlace directo", async (context) => {

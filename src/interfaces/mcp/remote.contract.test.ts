@@ -886,6 +886,10 @@ test("genera desde una selección del radar un borrador de Instagram con fuente 
                     instagramPost:
                       "Nora Polar presenta su disco en Rosario.\n\nEste sábado a las 21, en Los Puentes.\nFuente: comunicado",
                     stories: [],
+                    carouselSlides: [
+                      { title: "El concierto", body: "La presentación será este sábado en Rosario." },
+                      { title: "El horario", body: "La cita está prevista para las 21." },
+                    ],
                     hashtags: ["#NoraPolar", "Rosario", "EnVivo"],
                     imageRecommendation: {
                       kind: "no_image",
@@ -937,7 +941,7 @@ test("genera desde una selección del radar un borrador de Instagram con fuente 
     assert.equal(created.isError ?? false, false);
     const draft = created.structuredContent as Record<string, unknown>;
     assert.equal(draft?.status, "draft");
-    assert.equal(draft?.imageStatus, "visual-pending");
+    assert.equal(draft?.imageStatus, "real-photo-pending");
     assert.match(String(draft?.source), /comunicados\/nora-polar/);
     assert.doesNotMatch(String(draft?.instagramCopy), /Fuente:/);
     const retry = await client.callTool(input);

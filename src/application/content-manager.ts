@@ -368,6 +368,7 @@ export class ContentManager {
     },
     slides: readonly { eyebrow: string; title: string; body: string }[],
     format: "png" | "jpeg" = "png",
+    requiresRealPhoto = false,
   ): Promise<ContentItem> {
     if (template.status !== "published" || !template.channels.includes("instagram"))
       throw new Error("El formato editorial no está habilitado para Instagram");
@@ -378,6 +379,7 @@ export class ContentManager {
         [`body${index}`, body],
       ]),
     );
+    const renderData = { ...data, requiresRealPhoto: String(requiresRealPhoto) };
     const existing = await this.store.findByIdempotencyKey(copy.idempotencyKey);
     if (existing) {
       const payloadMatches =
@@ -386,7 +388,7 @@ export class ContentManager {
         existing.instagramCopy === copy.instagramCopy &&
         existing.source === copy.source &&
         existing.socialTemplateId === template.id &&
-        JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(data);
+        JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(renderData);
       if (!payloadMatches) throw new ContentIdempotentOperationError("conflict");
       if (existing.assets.length) return existing;
     }
@@ -398,11 +400,12 @@ export class ContentManager {
           type: slides.length > 1 ? "carousel" : "post",
           channels: ["instagram"],
           visualSource: "brand_graphic",
+          requiresRealPhoto,
           status: "draft",
           author: "Afterstage",
           socialTemplateId: template.id,
           socialTemplateVersion: template.templateVersion,
-          socialTemplateData: data,
+          socialTemplateData: renderData,
         }),
       ));
     if (draft.status !== "draft" || draft.assets.length) return draft;
@@ -433,10 +436,11 @@ export class ContentManager {
         : graphics;
     const assets = await this.persistCarouselImages(draft.id, rendered, format);
     const updated = await this.store.update(draft.id, {
-      assets,
+      assets: assets.map((asset) => ({ ...asset, altText: `[Plantilla:${template.slug}] ${asset.altText}` })),
       visualSource: "brand_graphic",
       socialTemplateId: template.id,
       socialTemplateVersion: template.templateVersion,
+      socialTemplateData: renderData,
       socialRenderedAt: new Date().toISOString(),
     });
     if (!updated) throw new Error("No se pudo guardar la gráfica editorial");
@@ -451,11 +455,16 @@ export class ContentManager {
       sourceLabel: string;
       idempotencyKey: string;
       notes: string;
+      carouselSlides: Array<{ title: string; body: string }>;
     },
     photo: EditorialPressImage,
   ): Promise<ContentItem> {
-    if (template.status !== "published" || template.outputType !== "post" || !template.channels.includes("instagram"))
+    if (template.status !== "published" || !template.channels.includes("instagram"))
       throw new Error("La novedad necesita una plantilla de Instagram publicada");
+    if (copy.carouselSlides.length < 2 || copy.carouselSlides.length > 4)
+      throw new Error(
+        "El carrusel editorial necesita entre dos y cuatro láminas de contexto además de la foto de portada",
+      );
     const values: Record<string, string> = {
       headline: copy.title,
       summary: copy.summary,
@@ -478,7 +487,7 @@ export class ContentManager {
       `Crédito indicado por la fuente: ${photo.credit}`,
       `Licencia/permiso configurado: ${photo.photoRights.license} ${photo.photoRights.licenseVersion} (${photo.photoRights.licenseUrl})`,
     ].join(" · ");
-    const source = [copy.source, provenance].filter(Boolean).join(" · ").slice(0, 2000);
+    const source = [copy.source, provenance].filter(Boolean).join(" · ").slice(0, 500);
     const notes = [
       copy.notes,
       "Imagen de prensa original; crédito y procedencia guardados en el registro.",
@@ -486,6 +495,7 @@ export class ContentManager {
     ]
       .filter(Boolean)
       .join(" ");
+    const editorialData = { ...data, carouselSlides: JSON.stringify(copy.carouselSlides) };
     const existing = await this.store.findByIdempotencyKey(copy.idempotencyKey);
     const payloadMatches =
       existing?.title === copy.title &&
@@ -493,7 +503,7 @@ export class ContentManager {
       existing.instagramCopy === copy.instagramCopy &&
       existing.source === source &&
       existing.socialTemplateId === template.id &&
-      JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(data);
+      JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(editorialData);
     if (existing && !payloadMatches) throw new ContentIdempotentOperationError("conflict");
     if (existing?.assets.length) return existing;
     const draft =
@@ -503,7 +513,7 @@ export class ContentManager {
           ...copy,
           source,
           notes,
-          type: "post",
+          type: "carousel",
           channels: ["instagram"],
           visualSource: "photograph",
           status: "draft",
@@ -512,14 +522,64 @@ export class ContentManager {
           assets: [],
           socialTemplateId: template.id,
           socialTemplateVersion: template.templateVersion,
-          socialTemplateData: data,
+          socialTemplateData: editorialData,
         }),
       ));
     if (draft.status !== "draft" || draft.assets.length) return draft;
-    const rendered = await this.templateRenderer.renderEditorialPressPoster(copy.title, copy.summary, photo);
+    const cover = await sharp(photo.buffer, { failOn: "error", limitInputPixels: 40_000_000 })
+      .rotate()
+      .resize(template.canvas.width, template.canvas.height, {
+        fit: "contain",
+        background: template.visualStyle.palette.background,
+      })
+      .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+    const slideData = Object.fromEntries(
+      copy.carouselSlides.flatMap((slide, index) => [
+        [`carouselTitle${index}`, slide.title],
+        [`carouselBody${index}`, slide.body],
+      ]),
+    );
+    const graphics = await this.templateRenderer.render(
+      {
+        ...template,
+        artworkSvg: "",
+        outputType: "carousel",
+        visualStyle: { ...template.visualStyle, layout: "type-poster" },
+        slides: copy.carouselSlides.map((_, index) => ({
+          eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
+          titleField: `carouselTitle${index}`,
+          bodyField: `carouselBody${index}`,
+          accent: template.visualStyle.palette.accent,
+          background: template.visualStyle.palette.background,
+        })),
+      },
+      draft,
+      slideData,
+    );
+    const rendered = [
+      {
+        buffer: cover,
+        altText: photo.altText,
+        credit: photo.credit,
+        photoRights: photo.photoRights,
+      },
+      ...(await Promise.all(
+        graphics.map(async (image, index) => ({
+          ...image,
+          buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
+          altText: `${copy.carouselSlides[index]!.title}. ${copy.carouselSlides[index]!.body}`,
+        })),
+      )),
+    ];
     const assets = await this.persistCarouselImages(draft.id, rendered, "jpeg");
+    const prefixedAssets = assets.map((asset) => ({
+      ...asset,
+      altText: `[Plantilla:${template.slug}] ${asset.altText}`,
+    }));
     const updated = await this.store.update(draft.id, {
-      assets,
+      assets: prefixedAssets,
+      socialSlides: [{ text: "Foto original de portada", source: prefixedAssets[0]! }],
       photographer: photo.credit,
       visualSource: "photograph",
       socialTemplateId: template.id,
@@ -528,7 +588,7 @@ export class ContentManager {
       notes,
     });
     if (!updated) throw new Error("No se pudo guardar el afiche editorial");
-    if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, assets);
+    if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, prefixedAssets);
     return updated;
   }
 
@@ -649,7 +709,31 @@ export class ContentManager {
     const images = imageInputSchema.array().min(1).max(10).parse(input);
     const assets = await this.media.createImages(images);
     try {
-      const updated = await this.store.update(id, { assets: [...current.assets, ...assets] });
+      const fulfillsPhotoRequirement =
+        current.requiresRealPhoto &&
+        assets.some((asset) => asset.mediaType === "image" && asset.photoRights?.allowedUses.includes("instagram"));
+      const updatedAssets = fulfillsPhotoRequirement
+        ? assets.map((asset) => ({
+            ...asset,
+            altText: `[Plantilla:${current.socialTemplateId ?? "noticia-musical"}] ${asset.altText}`,
+          }))
+        : assets;
+      const updated = await this.store.update(id, {
+        assets: fulfillsPhotoRequirement
+          ? [...updatedAssets, ...current.assets]
+          : [...current.assets, ...updatedAssets],
+        ...(fulfillsPhotoRequirement
+          ? {
+              requiresRealPhoto: false,
+              visualSource: "photograph" as const,
+              notes: current.notes.replace(
+                /Foto real, afiche oficial o tapa pendiente\. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido\./,
+                "Foto real adjunta; verificar y aprobar sus derechos antes de publicar.",
+              ),
+              socialSlides: updatedAssets.map((asset) => ({ text: asset.altText, source: asset })),
+            }
+          : {}),
+      });
       if (!updated) throw new Error("Contenido no encontrado");
       return updated;
     } catch (error) {
@@ -1179,6 +1263,8 @@ export class ContentManager {
     }
     if (patch.visualSource !== undefined)
       throw new Error("El origen visual solo puede definirlo un flujo editorial del servidor");
+    if (patch.requiresRealPhoto !== undefined)
+      throw new Error("El requisito de foto real solo puede definirlo o cumplirlo el flujo editorial del servidor");
     if (patch.assets) patch.assets = patch.assets.map(markPhotoRightsPending);
     if (patch.assets && current.visualSource === "brand_graphic") patch.visualSource = "photograph";
     if (patch.socialSlides) {
@@ -1194,6 +1280,13 @@ export class ContentManager {
     if (patch.status) {
       if (patch.status !== current.status && ["publishing", "published", "failed"].includes(patch.status)) {
         throw new Error("Ese estado es administrado internamente por el publicador");
+      }
+      if (
+        current.requiresRealPhoto &&
+        current.channels.includes("instagram") &&
+        ["approved", "scheduled"].includes(patch.status)
+      ) {
+        throw new Error("Este borrador no se puede aprobar ni programar hasta adjuntar una foto real con procedencia");
       }
       assertTransition(current.status, patch.status);
     }
@@ -1425,6 +1518,11 @@ export class ContentManager {
     ) {
       throw new InstagramPublicationGuardError("already_published");
     }
+    if (current.requiresRealPhoto && current.channels.includes("instagram")) {
+      throw new Error(
+        "Instagram requiere una foto real, afiche oficial o tapa con procedencia antes de aprobar este borrador",
+      );
+    }
     if (hasAdminDecision) {
       if (current.channels.length !== 1 || current.channels[0] !== "instagram") {
         throw new Error("La decisión manual admite únicamente piezas destinadas a Instagram");
@@ -1559,6 +1657,10 @@ export class ContentManager {
     idempotency?: { key: string; actorId: string },
   ): Promise<ContentItem> {
     const current = await this.required(id);
+    if (current.requiresRealPhoto)
+      throw new Error(
+        "Instagram requiere una foto real, afiche oficial o tapa con procedencia antes de recompartir este borrador",
+      );
     if (current.status !== "published") throw new Error("Solo se puede recompartir una nota publicada");
     if (!current.channels.includes("instagram")) throw new Error("La nota no tiene Instagram entre sus canales");
     if (!current.assets.length) throw new Error("Instagram requiere al menos una imagen con URL pública");

@@ -816,7 +816,7 @@ export const createRemoteMcpServer = (
         status: z.enum(contentStatuses),
         instagramCopy: z.string(),
         source: z.string(),
-        imageStatus: z.enum(["review-pending", "visual-pending"]),
+        imageStatus: z.enum(["review-pending", "visual-pending", "real-photo-pending"]),
         reused: z.boolean(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
@@ -838,7 +838,11 @@ export const createRemoteMcpServer = (
           status: item.status,
           instagramCopy: item.instagramCopy,
           source: item.source,
-          imageStatus: item.assets.length ? "review-pending" : "visual-pending",
+          imageStatus: item.requiresRealPhoto
+            ? "real-photo-pending"
+            : item.assets.length
+              ? "review-pending"
+              : "visual-pending",
           reused,
         });
       const existing = await manager.store.findByIdempotencyKey(key);
@@ -851,7 +855,7 @@ export const createRemoteMcpServer = (
       ]
         .filter(Boolean)
         .join(" ");
-      const template = news.photo ? await templates.findBySlug("noticia-musical") : undefined;
+      const template = await templates.findBySlug("noticia-musical");
       const values: Record<string, string> = {
         headline: news.title,
         summary: news.summary,
@@ -860,7 +864,6 @@ export const createRemoteMcpServer = (
       };
       const compatibleTemplate =
         template?.status === "published" &&
-        template.outputType === "post" &&
         template.channels.includes("instagram") &&
         Boolean(values[template.slides[0]?.titleField ?? "headline"]) &&
         template.fields.every(
@@ -870,20 +873,44 @@ export const createRemoteMcpServer = (
       const post =
         template && compatibleTemplate && news.photo
           ? await manager.prepareEditorialPressGraphic(template, { ...news, idempotencyKey: key, notes }, news.photo)
-          : await manager.create({
-              title: news.title,
-              summary: news.summary,
-              body: news.body,
-              instagramCopy: news.instagramCopy,
-              tags: [...news.tags, "Visual pendiente"],
-              source: news.source,
-              type: "post",
-              status: "draft",
-              channels: ["instagram"],
-              author: "Afterstage",
-              notes: notes + " Visual pendiente: adjuntá una imagen con procedencia y derechos antes de publicar.",
-              idempotencyKey: key,
-            });
+          : template && compatibleTemplate
+            ? await manager.prepareEditorialGraphic(
+                template,
+                {
+                  title: news.title,
+                  summary: news.summary,
+                  instagramCopy: news.instagramCopy,
+                  source: news.source,
+                  tags: [...news.tags, "Foto real pendiente"],
+                  notes:
+                    notes +
+                    " Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                  idempotencyKey: key,
+                },
+                news.carouselSlides.map((slide, index) => ({
+                  eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
+                  title: slide.title,
+                  body: slide.body,
+                })),
+                "jpeg",
+                true,
+              )
+            : await manager.create({
+                title: news.title,
+                summary: news.summary,
+                body: news.body,
+                instagramCopy: news.instagramCopy,
+                tags: [...news.tags, "Foto real pendiente"],
+                source: news.source,
+                type: "post",
+                status: "draft",
+                channels: ["instagram"],
+                author: "Afterstage",
+                notes:
+                  notes + " Foto real pendiente. No aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                requiresRealPhoto: true,
+                idempotencyKey: key,
+              });
       return response(post, false);
     },
   );

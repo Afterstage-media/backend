@@ -61,6 +61,11 @@ export const aiCopySchema = z.object({
   articleBody: z.string().trim().min(1).max(50_000),
   instagramPost: z.string().max(2200),
   stories: z.array(z.string().max(500)).max(10),
+  carouselSlides: z
+    .array(z.object({ title: z.string().trim().min(1).max(100), body: z.string().trim().min(1).max(160) }))
+    .min(2)
+    .max(4)
+    .default([]),
   hashtags: z.array(z.string().max(80)).max(20),
   imageRecommendation: z.object({
     kind: z.enum(["source_image", "brand_graphic", "no_image"]),

@@ -44,6 +44,64 @@ test("simula Meta sin credenciales ni requests externos", async () => {
   assert.equal(result.instagram, "dry-run-id");
 });
 
+test("envía todos los medios del carrusel por orden de asset y crea el contenedor final", async () => {
+  const previous = {
+    token: process.env.META_ACCESS_TOKEN,
+    account: process.env.META_INSTAGRAM_ACCOUNT_ID,
+    fetch: globalThis.fetch,
+  };
+  process.env.META_ACCESS_TOKEN = "fixture-token";
+  process.env.META_INSTAGRAM_ACCOUNT_ID = "fixture-account";
+  const calls: Array<{ url: string; body: URLSearchParams }> = [];
+  let child = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    calls.push({ url, body });
+    if (url.endsWith("/fixture-account/media") && body.get("is_carousel_item") === "true") {
+      child += 1;
+      return new Response(JSON.stringify({ id: `child-${child}` }), { status: 200 });
+    }
+    if (url.endsWith("/fixture-account/media") && body.get("media_type") === "CAROUSEL") {
+      return new Response(JSON.stringify({ id: "container-1" }), { status: 200 });
+    }
+    if (url.endsWith("/fixture-account/media_publish")) {
+      return new Response(JSON.stringify({ id: "published-1" }), { status: 200 });
+    }
+    if (url.includes("container-1")) return new Response(JSON.stringify({ status_code: "FINISHED" }), { status: 200 });
+    return new Response(JSON.stringify({ status_code: "FINISHED" }), { status: 200 });
+  }) as typeof fetch;
+  const assets = ["cover", "fact-1", "fact-2"].map((name) => ({
+    id: name,
+    url: `https://afterstage.test/${name}.jpg`,
+    localPath: "",
+    mediaType: "image",
+    altText: `[Plantilla:noticia-musical] ${name}`,
+    credit: name === "cover" ? "Foto oficial" : "",
+  }));
+  const publisher = new MetaPublisher({
+    resolveAssets: async (value: any) => value,
+    validateAssets: async () => {},
+  } as any);
+  try {
+    const result = await publisher.publish(item({ type: "carousel", socialTemplateId: "template-1", assets }), false);
+    assert.equal(result.instagram, "published-1");
+    const childCalls = calls.filter(({ body }) => body.get("is_carousel_item") === "true");
+    assert.deepEqual(
+      childCalls.map(({ body }) => body.get("image_url")),
+      assets.map((asset) => asset.url),
+    );
+    const container = calls.find(({ body }) => body.get("media_type") === "CAROUSEL");
+    assert.equal(container?.body.get("children"), "child-1,child-2,child-3");
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.token === undefined) delete process.env.META_ACCESS_TOKEN;
+    else process.env.META_ACCESS_TOKEN = previous.token;
+    if (previous.account === undefined) delete process.env.META_INSTAGRAM_ACCOUNT_ID;
+    else process.env.META_INSTAGRAM_ACCOUNT_ID = previous.account;
+  }
+});
+
 test("publica solo en el sitio sin exigir credenciales de Meta", async () => {
   const oldToken = process.env.META_ACCESS_TOKEN;
   delete process.env.META_ACCESS_TOKEN;
