@@ -124,6 +124,7 @@ export const contentInputSchema = z.object({
   socialTemplateData: z.record(z.string(), z.string().max(500)).optional(),
   socialRenderedAt: z.string().datetime().nullable().optional(),
   visualSource: z.enum(["brand_graphic", "photograph"]).optional(),
+  requiresRealPhoto: z.boolean().optional(),
   socialSlides: z
     .array(z.object({ text: z.string().max(180), source: assetSchema }))
     .max(9)

@@ -811,6 +811,8 @@ test("noticias e historias editoriales generan JPEG reales en borrador, sin publ
     [{ eyebrow: "NOVEDAD MUSICAL", title: copy.title, body: copy.summary }],
     "jpeg",
   );
+  assert.ok(post.assets[0]!.altText.startsWith("[Plantilla:noticia-musical]"));
+  assert.deepEqual(await new MetaPublisher().publish(post, true), { instagram: `dry-run-${post.id}` });
   const input = {
     ...copy,
     title: "El estreno en una historia",
@@ -836,4 +838,178 @@ test("noticias e historias editoriales generan JPEG reales en borrador, sin publ
     assert.equal(metadata.width, 1080);
     assert.equal(metadata.height, height);
   }
+});
+
+test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derechos y ALT", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-carousel-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    { publish: async () => assert.fail("La fixture no debe publicar") } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical");
+  assert.ok(template);
+  const photoRights = {
+    sourceUrl: "https://label.example/images/artist.jpg",
+    creator: "Foto de prensa de prueba",
+    license: "Permiso de prensa verificable",
+    licenseVersion: "2026-12",
+    licenseUrl: "https://label.example/terms",
+    termsUrl: "https://label.example/terms",
+    permissionType: "written_permission" as const,
+    evidenceUrl: "https://label.example/press-release",
+    evidenceCheckedAt: new Date().toISOString(),
+    allowedUses: ["instagram", "commercial"] as Array<"instagram" | "commercial">,
+    subjectContext: "Artista de prueba y lanzamiento musical",
+    contextType: "artist_or_subject" as const,
+    documentaryPhotograph: true,
+    review: { status: "pending" as const },
+  };
+  const image = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#777" } })
+    .jpeg()
+    .toBuffer();
+  const carousel = await manager.prepareEditorialPressGraphic(
+    template,
+    {
+      title: "La banda confirma un nuevo álbum",
+      summary: "El lanzamiento llegará en marzo.",
+      body: "La banda confirmó el álbum y su fecha de salida.",
+      instagramCopy: "La banda anunció el lanzamiento para marzo.",
+      tags: ["música"],
+      source: "https://label.example/news",
+      sourceLabel: "Sello de prueba",
+      idempotencyKey: "editorial-carousel-fixture",
+      notes: "Borrador para revisión.",
+      carouselSlides: [
+        { title: "La fecha", body: "El lanzamiento está previsto para marzo." },
+        { title: "El anuncio", body: "El sello confirmó la salida del nuevo álbum." },
+      ],
+    },
+    {
+      buffer: image,
+      imageUrl: "https://label.example/images/artist.jpg",
+      sourcePageUrl: "https://label.example/press-release",
+      altText: "La banda durante la sesión fotográfica oficial del lanzamiento.",
+      credit: "Foto de prensa de prueba",
+      photoRights,
+    },
+  );
+  assert.equal(carousel.type, "carousel");
+  assert.equal(carousel.status, "draft");
+  assert.equal(carousel.assets.length, 3);
+  assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
+  assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
+  assert.equal(carousel.assets[0]!.photoRights?.review.status, "pending");
+  assert.equal(carousel.socialSlides?.length, 1);
+  assert.deepEqual(await new MetaPublisher().publish(carousel, true), { instagram: `dry-run-${carousel.id}` });
+  for (const asset of carousel.assets) {
+    const metadata = await sharp(path.join(directory, asset.localPath)).metadata();
+    assert.equal(metadata.format, "jpeg");
+    assert.equal(metadata.width, 1080);
+    assert.equal(metadata.height, 1350);
+  }
+  const replay = await manager.prepareEditorialPressGraphic(
+    template,
+    {
+      title: "La banda confirma un nuevo álbum",
+      summary: "El lanzamiento llegará en marzo.",
+      body: "La banda confirmó el álbum y su fecha de salida.",
+      instagramCopy: "La banda anunció el lanzamiento para marzo.",
+      tags: ["música"],
+      source: "https://label.example/news",
+      sourceLabel: "Sello de prueba",
+      idempotencyKey: "editorial-carousel-fixture",
+      notes: "Borrador para revisión.",
+      carouselSlides: [
+        { title: "La fecha", body: "El lanzamiento está previsto para marzo." },
+        { title: "El anuncio", body: "El sello confirmó la salida del nuevo álbum." },
+      ],
+    },
+    {
+      buffer: image,
+      imageUrl: "https://label.example/images/artist.jpg",
+      sourcePageUrl: "https://label.example/press-release",
+      altText: "La banda durante la sesión fotográfica oficial del lanzamiento.",
+      credit: "Foto de prensa de prueba",
+      photoRights,
+    },
+  );
+  assert.equal(replay.id, carousel.id);
+  assert.equal((await manager.required(carousel.id)).assets.length, 3);
+});
+
+test("un borrador sin foto real no se puede publicar y solo se libera al adjuntar una foto para revisar", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-photo-required-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    { publish: async () => assert.fail("La fixture no debe llegar al publicador") } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical");
+  assert.ok(template);
+  const copy = {
+    title: "La banda confirma un nuevo álbum",
+    summary: "El lanzamiento llegará en marzo.",
+    instagramCopy: "La banda anunció el lanzamiento para marzo.",
+    source: "https://label.example/news",
+    tags: ["música", "Foto real pendiente"],
+    notes:
+      "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+    idempotencyKey: "editorial-photo-required-fixture",
+  };
+  const draft = await manager.prepareEditorialGraphic(
+    template,
+    copy,
+    [
+      { eyebrow: "EL DATO", title: "La fecha", body: "El lanzamiento está previsto para marzo." },
+      { eyebrow: "CONTEXTO", title: "El anuncio", body: "El sello confirmó la salida del nuevo álbum." },
+    ],
+    "jpeg",
+    true,
+  );
+  assert.equal(draft.requiresRealPhoto, true);
+  await manager.update(draft.id, { status: "review" });
+  await assert.rejects(() => manager.update(draft.id, { status: "approved" }), /no se puede aprobar ni programar/);
+  await assert.rejects(() => manager.publish(draft.id), /requiere una foto real/);
+  await assert.rejects(() => manager.update(draft.id, { requiresRealPhoto: false }), /solo puede definirlo/);
+  const rights = {
+    sourceUrl: "https://label.example/images/artist.jpg",
+    creator: "Foto de prensa de prueba",
+    license: "Permiso de prensa verificable",
+    licenseVersion: "2026-12",
+    licenseUrl: "https://label.example/terms",
+    termsUrl: "https://label.example/terms",
+    permissionType: "written_permission" as const,
+    evidenceUrl: "https://label.example/press-release",
+    evidenceCheckedAt: new Date().toISOString(),
+    allowedUses: ["instagram"] as const,
+    subjectContext: "Artista de prueba y lanzamiento musical",
+    contextType: "artist_or_subject" as const,
+    documentaryPhotograph: true,
+  };
+  const image = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#777" } })
+    .jpeg()
+    .toBuffer();
+  const attached = await manager.addImages(draft.id, [
+    {
+      base64: image.toString("base64"),
+      mimeType: "image/jpeg",
+      altText: "Foto oficial de la banda durante la sesión del álbum.",
+      credit: "Foto de prensa de prueba",
+      photoRights: rights,
+    },
+  ]);
+  assert.equal(attached.requiresRealPhoto, false);
+  assert.equal(attached.visualSource, "photograph");
+  assert.equal(attached.socialSlides?.length, 1);
+  await manager.update(draft.id, { status: "approved" });
+  await assert.rejects(() => manager.publish(draft.id), /Instagram bloqueado/);
 });

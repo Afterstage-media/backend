@@ -110,7 +110,7 @@ const timer = setInterval(
                   "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
                   input.photo
                     ? "Imagen de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
-                    : "Visual pendiente: no se adjuntó una imagen verificada. No usar un reemplazo genérico.",
+                    : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
                   input.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl : "",
                   input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
                 ]
@@ -129,33 +129,31 @@ const timer = setInterval(
                       sourceLabel: input.sourceLabel,
                       notes,
                       idempotencyKey: input.idempotencyKey,
+                      carouselSlides: input.carouselSlides,
                     },
                     input.photo,
                   );
                   return { id: post.id, title: post.title };
                 }
-                const pending = await manager.create({
-                  type: "post",
-                  title: input.title,
-                  summary: input.summary,
-                  body: input.body,
-                  instagramCopy: input.instagramCopy,
-                  tags: [...input.tags, "Visual pendiente"],
-                  source: input.source,
-                  notes,
-                  status: "draft",
-                  channels: ["instagram"],
-                  author: "Afterstage",
-                  idempotencyKey: input.idempotencyKey,
-                  socialTemplateId: template.id,
-                  socialTemplateVersion: template.templateVersion,
-                  socialTemplateData: {
-                    headline: input.title,
+                const pending = await manager.prepareEditorialGraphic(
+                  template,
+                  {
+                    title: input.title,
                     summary: input.summary,
-                    context: input.summary,
-                    source: input.sourceLabel,
+                    instagramCopy: input.instagramCopy,
+                    tags: [...input.tags, "Foto real pendiente"],
+                    source: input.source,
+                    notes,
+                    idempotencyKey: input.idempotencyKey,
                   },
-                });
+                  input.carouselSlides.map((slide, index) => ({
+                    eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
+                    title: slide.title,
+                    body: slide.body,
+                  })),
+                  "jpeg",
+                  true,
+                );
                 return { id: pending.id, title: pending.title };
               },
               `editorial-news:${dateKey}`,
