@@ -121,6 +121,41 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
   assert.equal(reviewed.assets[0]?.photoRights?.review.status, "approved");
   assert.equal(reviewed.assets[0]?.photoRights?.review.reviewedBy, "editor-1");
   assert.equal(reviewed.assets[0]?.photoRights?.evidenceUrl, "https://commons.example/license-proof");
+  const approvedAsset = reviewed.assets[0]!;
+  const rights = approvedAsset.photoRights!;
+  const carousel = {
+    ...reviewed,
+    socialSlides: [
+      { text: "Aprobada", source: approvedAsset },
+      {
+        text: "Pendiente",
+        source: { ...approvedAsset, id: "pending", photoRights: { ...rights, review: { status: "pending" as const } } },
+      },
+      {
+        text: "Rechazada",
+        source: {
+          ...approvedAsset,
+          id: "rejected",
+          photoRights: { ...rights, review: { status: "rejected" as const } },
+        },
+      },
+      { text: "Sin datos", source: { ...approvedAsset, id: "missing", photoRights: undefined } },
+    ],
+  };
+  const readiness = instagramPhotoRightsReadiness(carousel);
+  assert.equal(readiness.ready, false);
+  assert.deepEqual(
+    readiness.assets.map(({ slide, status }) => [slide, status]),
+    [
+      [1, "approved"],
+      [2, "pending"],
+      [3, "rejected"],
+      [4, "missing"],
+    ],
+  );
+  const scheduled = await manager.update(item.id, { status: "scheduled", scheduledAt: "2030-01-01T10:00:00.000Z" });
+  await assert.rejects(() => manager.update(item.id, { assets: reviewed.assets }), /cada foto debe tener licencia/);
+  assert.deepEqual(await manager.required(item.id), scheduled);
   const published = await manager.publish(item.id);
   assert.equal(published.status, "published");
 });
@@ -318,6 +353,17 @@ test("crea y deduplica una placa de marca sin imágenes de entrada", async (cont
     created.assets.some((asset) => asset.photoRights),
     false,
   );
+  assert.deepEqual(instagramPhotoRightsReadiness(created), { applicable: false, ready: true, assets: [] });
+  await manager.update(created.id, { status: "review" });
+  await manager.update(created.id, { status: "approved" });
+  const scheduled = await manager.update(created.id, { status: "scheduled", scheduledAt: "2030-01-01T10:00:00.000Z" });
+  for (const patch of [
+    { assets: created.assets },
+    { socialSlides: [{ text: "Nueva fuente", source: created.assets[0] }] },
+  ]) {
+    await assert.rejects(() => manager.update(created.id, patch), /cada foto debe tener licencia/);
+    assert.deepEqual(await manager.required(created.id), scheduled);
+  }
   const replay = await manager.prepareEditorialGraphic(template, brief, slides);
   assert.equal(replay.id, created.id);
   await assert.rejects(

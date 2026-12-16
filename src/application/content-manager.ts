@@ -1299,7 +1299,8 @@ export class ContentManager {
     if (patch.requiresRealPhoto !== undefined)
       throw new Error("El requisito de foto real solo puede definirlo o cumplirlo el flujo editorial del servidor");
     if (patch.assets) patch.assets = patch.assets.map(markPhotoRightsPending);
-    if (patch.assets && current.visualSource === "brand_graphic") patch.visualSource = "photograph";
+    if ((patch.assets !== undefined || patch.socialSlides !== undefined) && current.visualSource === "brand_graphic")
+      patch.visualSource = "photograph";
     if (patch.socialSlides) {
       patch.socialSlides = patch.socialSlides.map((slide) => ({
         ...slide,
