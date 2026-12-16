@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { ContentManager } from "./content-manager.js";
+import { ContentManager, instagramPhotoRightsReadiness } from "./content-manager.js";
 import { AiWriter } from "../infrastructure/integrations/ai.js";
 import { MetaPublisher } from "../infrastructure/integrations/meta.js";
 import { ContentStore } from "../infrastructure/persistence/content-store.js";
@@ -64,10 +64,22 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
     body: "La cobertura de Banda Aurora en Niceto.",
     instagramCopy: "Banda Aurora en Niceto.",
     channels: ["instagram"],
+    visualSource: "brand_graphic",
     assets: [{ id: "photo-1", url: "https://afterstage.test/photo.jpg", credit: "Foto: Foto Real", photoRights }],
   });
+  assert.equal(item.visualSource, "photograph");
   await manager.update(item.id, { status: "review" });
   await manager.update(item.id, { status: "approved" });
+  await assert.rejects(
+    () =>
+      manager.update(item.id, {
+        visualSource: "brand_graphic",
+        status: "scheduled",
+        scheduledAt: "2030-01-01T10:00:00.000Z",
+      }),
+    /El origen visual solo puede definirlo/,
+  );
+  assert.equal((await manager.required(item.id)).status, "approved");
   await assert.rejects(() => manager.publish(item.id), /cada foto debe tener licencia/);
   await assert.rejects(
     () =>
@@ -134,8 +146,8 @@ test("publica una vez por decisión manual y no inventa una aprobación de la im
   });
   await manager.update(item.id, { status: "review" });
   await manager.update(item.id, { status: "approved" });
-  await manager.update(item.id, { scheduledAt: "2020-01-01T00:00:00.000Z" });
-  await manager.update(item.id, { status: "scheduled" });
+  // Legacy row created before the scheduling preflight was added.
+  await manager.store.update(item.id, { status: "scheduled", scheduledAt: "2020-01-01T00:00:00.000Z" });
   await manager.publishDue();
   assert.equal((await manager.required(item.id)).status, "failed");
   assert.equal(calls, 0);
@@ -233,7 +245,19 @@ test("bloquea una publicación programada una sola vez y permite recuperarla tra
   });
   await manager.update(item.id, { status: "review" });
   await manager.update(item.id, { status: "approved" });
-  await manager.update(item.id, { status: "scheduled", scheduledAt: new Date(Date.now() - 1000).toISOString() });
+  const scheduledAt = new Date(Date.now() - 1000).toISOString();
+  const approved = await manager.required(item.id);
+  assert.deepEqual(
+    instagramPhotoRightsReadiness(approved).assets.map(({ status }) => status),
+    ["pending"],
+  );
+  await assert.rejects(
+    () => manager.update(item.id, { status: "scheduled", scheduledAt }),
+    /cada foto debe tener licencia/,
+  );
+  assert.deepEqual(await manager.required(item.id), approved);
+  // Legacy/imported scheduled rows remain protected by the publish-time check.
+  await manager.store.update(item.id, { status: "scheduled", scheduledAt });
   await manager.publishDue();
   const blocked = await manager.required(item.id);
   assert.equal(blocked.status, "failed");

@@ -67,6 +67,18 @@ export class InstagramPhotoRightsBlockedError extends Error {
   }
 }
 
+/** Read-only normal-flow photo-rights preflight; does not authorize publishing. */
+export function instagramPhotoRightsReadiness(item: ContentItem) {
+  const applicable = item.channels.includes("instagram") && item.visualSource !== "brand_graphic";
+  const sources = applicable ? (item.socialSlides?.map((slide) => slide.source) ?? item.assets) : [];
+  const assets = sources.map((asset, index) => ({
+    slide: index + 1,
+    assetId: asset.id,
+    status: asset.photoRights?.review.status ?? ("missing" as const),
+  }));
+  return { applicable, ready: assets.every(({ status }) => status === "approved"), assets };
+}
+
 export class InstagramPublicationGuardError extends Error {
   constructor(readonly outcome: "in_progress" | "already_published" | "uncertain") {
     const messages = {
@@ -1316,6 +1328,9 @@ export class ContentManager {
     if (resultingStatus === "scheduled" && !resultingSchedule) {
       throw new Error("El contenido programado necesita fecha y hora");
     }
+    if (resultingStatus === "scheduled" && !instagramPhotoRightsReadiness({ ...current, ...patch }).ready) {
+      throw new InstagramPhotoRightsBlockedError();
+    }
     const updated = await this.store.updateIfStatus(id, current.status, patch);
     if (!updated) {
       const latest = await this.store.get(id);
@@ -1557,15 +1572,10 @@ export class ContentManager {
       throw new Error("Solo se puede publicar contenido aprobado, programado o fallido");
     }
     if (!current.channels.length) throw new Error("Seleccioná al menos un canal antes de publicar");
-    const photographs =
-      current.visualSource === "brand_graphic"
-        ? []
-        : (current.socialSlides?.map((slide) => slide.source) ?? current.assets);
-    const needsReview =
-      current.channels.includes("instagram") &&
-      photographs.some((photo) => photo.photoRights?.review.status !== "approved");
+    const rights = instagramPhotoRightsReadiness(current);
+    const needsReview = !rights.ready;
     const usesAdminDecision =
-      needsReview && hasAdminDecision && !photographs.some((photo) => photo.photoRights?.review.status === "rejected");
+      needsReview && hasAdminDecision && !rights.assets.some(({ status }) => status === "rejected");
     if (needsReview && !usesAdminDecision) {
       const error = new InstagramPhotoRightsBlockedError();
       if (current.status === "scheduled" || current.status === "failed") {
