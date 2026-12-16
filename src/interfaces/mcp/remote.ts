@@ -1,3 +1,4 @@
+import { instagramPhotoRightsReadiness } from "../../application/content-manager.js";
 import cors from "cors";
 import { createHash, createHmac } from "node:crypto";
 import express, { type Express, type RequestHandler } from "express";
@@ -1278,7 +1279,8 @@ export const createRemoteMcpServer = (
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
-      return textResult(publicNote(await manager.required(id)));
+      const item = await manager.required(id);
+      return textResult({ ...publicNote(item), instagramPhotoRights: instagramPhotoRightsReadiness(item) });
     },
   );
 

@@ -414,6 +414,11 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     const fullNote = await client.callTool({ name: "obtener_nota", arguments: { id: firstNote.id } });
     assert.equal(fullNote.isError, undefined);
     assert.equal((fullNote.structuredContent as { body: string }).body, "Contenido verificable");
+    assert.deepEqual((fullNote.structuredContent as { instagramPhotoRights: unknown }).instagramPhotoRights, {
+      applicable: true,
+      ready: true,
+      assets: [],
+    });
 
     const voiceBefore = await client.callTool({ name: "obtener_voz_notero", arguments: {} });
     assert.equal(voiceBefore.isError, undefined);
