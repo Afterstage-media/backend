@@ -160,6 +160,116 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
   assert.equal(published.status, "published");
 });
 
+test("la ruta programada respeta una hora, deduplica por día ART y no reintenta una reserva incierta", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-auto-schedule-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const fixedNow = Date.parse("2026-12-18T12:00:00.000Z"); // 09:00 en Buenos Aires
+  context.mock.timers.enable({ apis: ["Date"], now: fixedNow });
+  let calls = 0;
+  let failureMode = false;
+  const publisher = {
+    publish: async (_item: any, _dryRun: boolean, onContainer: any, onAttempt: any, onPublished: any) => {
+      calls += 1;
+      await onContainer(`fixture-container-${calls}`);
+      await onAttempt();
+      if (failureMode) throw new Error("timeout after simulated remote acceptance");
+      await onPublished(`fixture-media-${calls}`);
+      return { instagram: `fixture-media-${calls}`, containerId: `fixture-container-${calls}` };
+    },
+  } as unknown as MetaPublisher;
+  const manager = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const artDay = () =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Argentina/Buenos_Aires",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  const makeScheduledCandidate = async (title: string) => {
+    const day = artDay();
+    const input = {
+      title,
+      summary: `${title} comparte una novedad confirmada por el sello y una fuente editorial verificable.`,
+      instagramCopy: `${title}. Información confirmada por la fuente oficial.`,
+      channels: ["instagram" as const],
+      idempotencyKey: `editorial-news:${day}`,
+      assets: [
+        {
+          id: `photo-${day}`,
+          url: `https://media.example.test/${day}.jpg`,
+          credit: "Foto: fuente editorial de prueba",
+          photoRights: {
+            sourceUrl: `https://press.example.test/${day}`,
+            creator: "Fotógrafa de prueba",
+            license: "by",
+            licenseVersion: "4.0",
+            licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+            termsUrl: "https://press.example.test/terms",
+            permissionType: "license_terms" as const,
+            evidenceUrl: `https://press.example.test/evidence/${day}`,
+            evidenceCheckedAt: new Date().toISOString(),
+            allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] as const,
+            subjectContext: title,
+            contextType: "artist_or_subject" as const,
+            documentaryPhotograph: true,
+          },
+        },
+      ],
+    };
+    const item = await manager.create(input);
+    const replay = await manager.create(input);
+    assert.equal(replay.id, item.id, "la clave editorial del día devuelve el mismo contenido");
+    const reviewed = await manager.reviewInstagramPhoto(
+      item.id,
+      1,
+      "fixture-human-reviewer",
+      "approved",
+      `La foto muestra a ${title} y su contexto está verificado para esta nota de prueba.`,
+      true,
+      true,
+      true,
+    );
+    assert.equal(reviewed.assets[0]?.photoRights?.review.status, "approved");
+    await manager.update(item.id, { status: "review" });
+    await manager.update(item.id, { status: "approved" });
+    const tooSoon = new Date(Date.now() + 60 * 60_000 - 1).toISOString();
+    await assert.rejects(
+      () => manager.update(item.id, { status: "scheduled", scheduledAt: tooSoon }),
+      /al menos una hora de margen/i,
+    );
+    const scheduledAt = new Date(Date.now() + 60 * 60_000 + 1_000).toISOString();
+    const scheduled = await manager.update(item.id, { status: "scheduled", scheduledAt });
+    assert.equal(scheduled.status, "scheduled");
+    assert.ok(Date.parse(scheduled.scheduledAt!) - Date.now() >= 60 * 60_000);
+    return scheduled;
+  };
+
+  const first = await makeScheduledCandidate("Banda Aurora confirma un single");
+  assert.equal(artDay(), "2026-12-18");
+  await manager.publishDue();
+  assert.equal(calls, 0, "la publicación no se adelanta al horario reservado");
+  context.mock.timers.tick(60 * 60_000 + 1_000);
+  await manager.publishDue();
+  const published = await manager.required(first.id);
+  assert.equal(published.status, "published");
+  assert.equal(published.remoteIds.instagram, "fixture-media-1");
+  await manager.publishDue();
+  assert.equal(calls, 1, "una confirmación remota no se vuelve a enviar");
+
+  context.mock.timers.tick(24 * 60 * 60_000);
+  assert.equal(artDay(), "2026-12-19");
+  failureMode = true;
+  const nextDay = await makeScheduledCandidate("Banda Aurora anuncia una segunda novedad");
+  context.mock.timers.tick(60 * 60_000 + 1_000);
+  await manager.publishDue();
+  const uncertain = await manager.required(nextDay.id);
+  assert.equal(calls, 2);
+  assert.equal(uncertain.instagramPublicationState, "uncertain");
+  assert.equal(uncertain.nextAttemptAt, null);
+  await manager.publishDue();
+  assert.equal(calls, 2, "un intento reservado con respuesta incierta no se reenvía");
+});
+
 test("publica una vez por decisión manual y no inventa una aprobación de la imagen", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-manual-post-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -280,7 +390,7 @@ test("bloquea una publicación programada una sola vez y permite recuperarla tra
   });
   await manager.update(item.id, { status: "review" });
   await manager.update(item.id, { status: "approved" });
-  const scheduledAt = new Date(Date.now() - 1000).toISOString();
+  const scheduledAt = new Date(Date.now() + 60 * 60_000 + 1_000).toISOString();
   const approved = await manager.required(item.id);
   assert.deepEqual(
     instagramPhotoRightsReadiness(approved).assets.map(({ status }) => status),
@@ -292,7 +402,10 @@ test("bloquea una publicación programada una sola vez y permite recuperarla tra
   );
   assert.deepEqual(await manager.required(item.id), approved);
   // Legacy/imported scheduled rows remain protected by the publish-time check.
-  await manager.store.update(item.id, { status: "scheduled", scheduledAt });
+  await manager.store.update(item.id, {
+    status: "scheduled",
+    scheduledAt: new Date(Date.now() - 1000).toISOString(),
+  });
   await manager.publishDue();
   const blocked = await manager.required(item.id);
   assert.equal(blocked.status, "failed");
