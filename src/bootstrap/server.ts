@@ -167,6 +167,11 @@ const timer = setInterval(
                 date: result.week,
                 count: result.drafts.length,
                 imageStatus,
+                outcome: "outcome" in result ? result.outcome : result.reason,
+                rejectedCandidates:
+                  "rejectionCounts" in result
+                    ? Object.values(result.rejectionCounts).reduce<number>((sum, count) => sum + count, 0)
+                    : 0,
                 timeZone: "America/Argentina/Buenos_Aires",
               });
             weeklyNewsCheckDate = dateKey;

@@ -471,6 +471,16 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
     ],
   });
   const manager = new AiNewsManager(store) as any;
+  manager.discoverPressVisual = async () => ({
+    photo: {
+      buffer: Buffer.from("fixture"),
+      sourcePageUrl: "https://press.example/bandalos",
+      imageUrl: "https://images.example/bandalos.jpg",
+      altText: "Afiche oficial de Bandalos Chinos",
+      credit: "Bandalos Chinos",
+      photoRights: {},
+    },
+  });
   manager.discoverWeekly = async () => ({
     rankingMethod: "gemini",
     stories: [
@@ -506,7 +516,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
   assert.equal(drafted, 1);
 });
 
-test("si no hay visual autorizado el job diario deja un borrador bloqueado para foto real", async (context) => {
+test("si ningún candidato tiene un visual autorizado, no crea una publicación de relleno", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
   context.after(() =>
@@ -556,9 +566,78 @@ test("si no hay visual autorizado el job diario deja un borrador bloqueado para 
     "fixture",
     new Date("2026-12-10T15:00:00Z"),
   );
-  assert.equal(result.drafts.length, 1);
-  assert.equal(result.drafts[0]!.id, "draft-photo-pending");
+  assert.equal(result.drafts.length, 0);
+  assert.equal(result.outcome, "no_eligible_visual");
+  assert.deepEqual(result.rejectionCounts, { "visual-no-autorizado": 1 });
+  assert.equal(saved, 0);
+});
+
+test("salta una noticia sin visual elegible y usa el siguiente candidato válido", async (context) => {
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const store = Object.assign(new MemoryNewsStore(), {
+    beginWeeklyRun: async () => ({ claimed: true, existing: [] }),
+    completeWeeklyRun: async () => {},
+    saveWeeklyRunProgress: async () => {},
+    failWeeklyRun: async () => {},
+    weeklyRunHistory: async () => [],
+  });
+  const manager = new AiNewsManager(store) as any;
+  const item = (id: string, title: string, url: string): ScrapedItem => ({
+    id,
+    sourceId: "configured-source",
+    sourceName: "Fuente",
+    topic: "música",
+    title,
+    url,
+    summary:
+      "La artista confirmó una fecha, el lugar del concierto y la apertura de venta de entradas para el público.",
+    scrapedAt: "2026-12-10T12:00:00Z",
+  });
+  const blocked = item("blocked", "Artista confirma nueva fecha", "https://medio.example/fecha");
+  const ready = item("ready", "Banda presenta álbum nuevo", "https://medio.example/album");
+  manager.discoverWeekly = async () => ({
+    rankingMethod: "gemini",
+    stories: [
+      { items: [blocked], relevanceScore: 99, coverage: "artists" },
+      { items: [ready], relevanceScore: 88, coverage: "independent" },
+    ],
+  });
+  manager.createPackageFromItems = async (_query: string, ids: string[]) => ({
+    articleTitle: ids[0] === "blocked" ? "Artista confirma nueva fecha" : "Banda presenta álbum nuevo",
+    articleSummary: "Una novedad confirmada con fecha y detalles.",
+    articleBody: "Una noticia con información suficiente para una pieza breve.",
+    instagramPost: "Novedad musical con datos confirmados.",
+    hashtags: [],
+    carouselSlides: [
+      { title: "El anuncio", body: "La fuente confirmó el anuncio." },
+      { title: "La fecha", body: "La fuente informa cuándo ocurre." },
+    ],
+    imageRecommendation: { kind: "source_image" },
+  });
+  manager.discoverPressVisual = async (items: ScrapedItem[]) =>
+    items[0]?.id === "blocked"
+      ? { photo: null, pressKitUrl: "https://press.example/kit" }
+      : { photo: { sourcePageUrl: ready.url, imageUrl: "https://images.example/official.jpg" } };
+  let saved = 0;
+  const result = await manager.runWeeklyDrafts(
+    async (input: any) => {
+      saved += 1;
+      assert.equal(input.title, "Banda presenta álbum nuevo");
+      assert.equal(input.idempotencyKey, "weekly-news:2026-12-10");
+      assert.ok(input.photo);
+      return { id: "ready-note", title: input.title };
+    },
+    "fixture",
+    new Date("2026-12-10T15:00:00Z"),
+  );
   assert.equal(saved, 1);
+  assert.equal(result.drafts[0]?.id, "ready-note");
+  assert.equal(result.outcome, "draft_created");
+  assert.deepEqual(result.rejectionCounts, { "visual-no-autorizado": 1 });
 });
 
 test("integra RSS configurado cuando el buscador y otra fuente fallan y conserva el enlace directo", async (context) => {

@@ -3,6 +3,8 @@ export type EditorialAutomationRun = {
   status: string;
   completedAt: string | null;
   notes: Array<{ id: string; title: string; index?: number }>;
+  outcome?: "draft_created" | "no_eligible_candidate" | "no_eligible_visual" | "failed";
+  rejectionCounts?: Record<string, number>;
 };
 
 /** Keep feed and story runs visible independently; the story key sorts after the feed key. */

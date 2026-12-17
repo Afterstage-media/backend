@@ -72,6 +72,7 @@ import type { PlatformRepository } from "./platform-store.js";
 import { MongoSocialTemplateStore } from "./social-templates.js";
 import { MongoSocialSeriesStore } from "./social-series.js";
 import { AiNewsManager, type AiNewsStore } from "../../application/ai-news-manager.js";
+import type { EditorialAutomationRun } from "../../application/editorial-scheduler.js";
 import { MongoBugReportStore } from "./mongo-bug-reports.js";
 import { BugReportManager } from "../../application/bug-report-manager.js";
 import type { NewsSource, ScrapedItem } from "../../domain/ai-news/types.js";
@@ -196,10 +197,22 @@ class MongoAiNewsStore implements AiNewsStore {
       },
     );
   }
-  async completeWeeklyRun(weekKey: string, notes: Array<{ id: string; title: string; index: number }>) {
+  async completeWeeklyRun(
+    weekKey: string,
+    notes: Array<{ id: string; title: string; index: number }>,
+    outcome?: { outcome: string; rejectionCounts: Record<string, number> },
+  ) {
     await this.automation.updateOne(
       { _id: weekKey },
-      { $set: { status: "completed", completedAt: timestamps(), updatedAt: timestamps(), notes } },
+      {
+        $set: {
+          status: "completed",
+          completedAt: timestamps(),
+          updatedAt: timestamps(),
+          notes,
+          ...(outcome ? { outcome: outcome.outcome, rejectionCounts: outcome.rejectionCounts } : {}),
+        },
+      },
     );
   }
   async failWeeklyRun(weekKey: string, errorType: string) {
@@ -216,6 +229,10 @@ class MongoAiNewsStore implements AiNewsStore {
       status: String(run.status ?? "unknown"),
       completedAt: typeof run.completedAt === "string" ? run.completedAt : null,
       notes: Array.isArray(run.notes) ? (run.notes as Array<{ id: string; title: string; index?: number }>) : [],
+      ...(typeof run.outcome === "string" ? { outcome: run.outcome as EditorialAutomationRun["outcome"] } : {}),
+      ...(run.rejectionCounts && typeof run.rejectionCounts === "object"
+        ? { rejectionCounts: run.rejectionCounts as Record<string, number> }
+        : {}),
     }));
   }
   async weeklyRunHistory(weekStartKey: string): ReturnType<NonNullable<AiNewsStore["weeklyRunHistory"]>> {

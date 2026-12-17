@@ -48,7 +48,14 @@ export interface AiNewsStore {
     weekKey: string,
   ): Promise<{ claimed: boolean; existing: Array<{ id: string; title: string; index: number }> }>;
   saveWeeklyRunProgress?(weekKey: string, notes: EditorialRunNote[]): Promise<void>;
-  completeWeeklyRun?(weekKey: string, notes: EditorialRunNote[]): Promise<void>;
+  completeWeeklyRun?(
+    weekKey: string,
+    notes: EditorialRunNote[],
+    outcome?: {
+      outcome: "draft_created" | "no_eligible_candidate" | "no_eligible_visual";
+      rejectionCounts: Record<string, number>;
+    },
+  ): Promise<void>;
   failWeeklyRun?(weekKey: string, errorType: string): Promise<void>;
   weeklyRunStatus?(): Promise<EditorialAutomationRun[] | null>;
   weeklyRunHistory?(
@@ -229,28 +236,27 @@ const groupSameStories = (items: ScrapedItem[]) => {
   }
   return groups.map((group) => group.sort(editorialOrder));
 };
+const coveredByPrior = (item: ScrapedItem, priorNotes: EditorialHistory) =>
+  priorNotes.some(
+    (note) =>
+      sameStoryTitle(note.title, item.title) ||
+      (note.summary
+        ? sameAnnouncement(item, {
+            id: "history",
+            sourceId: "history",
+            sourceName: "history",
+            topic: "history",
+            title: note.title,
+            summary: note.summary,
+            url: note.sourceUrls?.[0] ?? "",
+            scrapedAt: "",
+          })
+        : false) ||
+      note.sourceUrls?.some((url) => canonicalNewsUrl(url) === canonicalNewsUrl(item.url)),
+  );
 const newEditorialStory = (items: ScrapedItem[], priorNotes: EditorialHistory) =>
   items.some(hasReportingDetail) &&
-  items.every(
-    (item) =>
-      !priorNotes.some(
-        (note) =>
-          sameStoryTitle(note.title, item.title) ||
-          (note.summary
-            ? sameAnnouncement(item, {
-                id: "history",
-                sourceId: "history",
-                sourceName: "history",
-                topic: "history",
-                title: note.title,
-                summary: note.summary,
-                url: note.sourceUrls?.[0] ?? "",
-                scrapedAt: "",
-              })
-            : false) ||
-          note.sourceUrls?.some((url) => canonicalNewsUrl(url) === canonicalNewsUrl(item.url)),
-      ),
-  ) &&
+  items.every((item) => !coveredByPrior(item, priorNotes)) &&
   Boolean(summarizeEditorialSources(items).sources);
 
 export function chooseEditorialStory<T extends Pick<EditorialStory, "items" | "relevanceScore" | "coverage">>(
@@ -390,23 +396,24 @@ export class AiNewsManager {
       const priorNotes = [...history.flatMap((run) => run.notes), ...(await recentEditorialContent())];
       const query = "música Argentina noticias";
       const digest = await this.discoverWeekly(query, 7, 10, correlationId);
-      const eligible =
-        digest.rankingMethod === "gemini"
-          ? digest.stories
-              .filter((story) => newEditorialStory(story.items, priorNotes))
-              .sort((a, b) => b.relevanceScore - a.relevanceScore)
-          : [];
+      const rejectionCounts: Record<string, number> = {};
+      const eligible: EditorialStory[] = [];
+      if (digest.rankingMethod !== "gemini") {
+        rejectionCounts["ranking-no-verificado"] = digest.stories.length || 1;
+      } else {
+        for (const story of digest.stories) {
+          if (!story.items.some(hasReportingDetail)) {
+            rejectionCounts["evidencia-insuficiente"] = (rejectionCounts["evidencia-insuficiente"] ?? 0) + 1;
+          } else if (story.items.some((item) => coveredByPrior(item, priorNotes))) {
+            rejectionCounts["duplicado-reciente"] = (rejectionCounts["duplicado-reciente"] ?? 0) + 1;
+          } else if (!summarizeEditorialSources(story.items).sources) {
+            rejectionCounts["fuente-faltante"] = (rejectionCounts["fuente-faltante"] ?? 0) + 1;
+          } else eligible.push(story);
+        }
+        eligible.sort((a, b) => b.relevanceScore - a.relevanceScore);
+      }
       const drafts: Array<{ id: string; title: string }> = [];
       let completedNotes: EditorialRunNote[] = [];
-      const rejectionCounts: Record<string, number> = {};
-      let photoPendingFallback: {
-        story: EditorialStory;
-        copy: AiCopy;
-        sourceLabel: string;
-        sources: string;
-        pressKitUrl?: string;
-        suggestedImageUrl?: string;
-      } | null = null;
       for (const [candidateIndex, story] of eligible.slice(0, 5).entries()) {
         const freshItems = story.items;
         let draftCreated = false;
@@ -423,15 +430,18 @@ export class AiNewsManager {
           const { sourceLabel, sources } = summarizeEditorialSources(freshItems);
           const visual = await this.discoverPressVisual(freshItems, copy.articleTitle);
           if (!visual.photo) {
-            photoPendingFallback ??= {
-              story,
-              copy,
-              sourceLabel,
-              sources,
-              ...(visual.pressKitUrl ? { pressKitUrl: visual.pressKitUrl } : {}),
-              ...(visual.suggestedImageUrl ? { suggestedImageUrl: visual.suggestedImageUrl } : {}),
-            };
             rejectionCounts["visual-no-autorizado"] = (rejectionCounts["visual-no-autorizado"] ?? 0) + 1;
+            console.warn(
+              JSON.stringify({
+                at: new Date().toISOString(),
+                level: "warn",
+                service: "afterstage-social-manager",
+                event: "ai_news_daily_candidate_rejected",
+                correlationId,
+                candidateIndex,
+                reason: "visual-no-autorizado",
+              }),
+            );
             continue;
           }
           const note = await createDraft({
@@ -488,42 +498,12 @@ export class AiNewsManager {
           );
         }
       }
-      if (!drafts.length && photoPendingFallback) {
-        const { story, copy, sourceLabel, sources, pressKitUrl, suggestedImageUrl } = photoPendingFallback;
-        const note = await createDraft({
-          title: copy.articleTitle,
-          summary: copy.articleSummary,
-          body: copy.articleBody,
-          instagramCopy: [copy.instagramPost, copy.hashtags.map((tag) => `#${tag.replace(/^#/, "")}`).join(" ")]
-            .filter(Boolean)
-            .join("\n\n"),
-          tags: ["música", "automatización diaria", "Foto real pendiente"],
-          source: sources,
-          sourceLabel,
-          photo: null,
-          ...(pressKitUrl ? { pressKitUrl } : {}),
-          ...(suggestedImageUrl ? { suggestedImageUrl } : {}),
-          imageStatus: "awaiting-cleared-press-image",
-          idempotencyKey: `weekly-news:${dateKey}`,
-          carouselSlides: copy.carouselSlides,
-        });
-        drafts.push(note);
-        completedNotes = [
-          {
-            ...note,
-            index: 0,
-            summary: story.items
-              .map((item) => item.summary)
-              .filter(Boolean)
-              .join(" ")
-              .slice(0, 1000),
-            sourceUrls: story.items.map((item) => item.url),
-            ...(story.coverage ? { coverage: story.coverage } : {}),
-          },
-        ];
-        await this.store.saveWeeklyRunProgress!(dateKey, completedNotes);
-      }
-      await this.store.completeWeeklyRun!(dateKey, completedNotes);
+      const outcome = drafts.length
+        ? "draft_created"
+        : rejectionCounts["visual-no-autorizado"]
+          ? "no_eligible_visual"
+          : "no_eligible_candidate";
+      await this.store.completeWeeklyRun!(dateKey, completedNotes, { outcome, rejectionCounts });
       if (!drafts.length)
         console.info(
           JSON.stringify({
@@ -536,7 +516,14 @@ export class AiNewsManager {
             reasons: rejectionCounts,
           }),
         );
-      return { ran: true, week: dateKey, drafts, ...(drafts.length ? {} : { reason: "no-fresh-story" }) };
+      return {
+        ran: true,
+        week: dateKey,
+        drafts,
+        outcome,
+        rejectionCounts,
+        ...(drafts.length ? {} : { reason: outcome }),
+      };
     } catch (error) {
       await this.store.failWeeklyRun!(dateKey, error instanceof Error ? error.name : "UnknownError");
       throw error;
