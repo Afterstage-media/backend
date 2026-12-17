@@ -67,6 +67,8 @@ export class InstagramPhotoRightsBlockedError extends Error {
   }
 }
 
+const instagramScheduleNoticeMs = 60 * 60 * 1000;
+
 /** Read-only normal-flow photo-rights preflight; does not authorize publishing. */
 export function instagramPhotoRightsReadiness(item: ContentItem) {
   const applicable = item.channels.includes("instagram") && item.visualSource !== "brand_graphic";
@@ -1328,6 +1330,24 @@ export class ContentManager {
     const resultingSchedule = patch.scheduledAt === undefined ? current.scheduledAt : patch.scheduledAt;
     if (resultingStatus === "scheduled" && !resultingSchedule) {
       throw new Error("El contenido programado necesita fecha y hora");
+    }
+    const resultingChannels = patch.channels ?? current.channels;
+    const changesInstagramPreview =
+      patch.title !== undefined ||
+      patch.summary !== undefined ||
+      patch.body !== undefined ||
+      patch.instagramCopy !== undefined ||
+      patch.tags !== undefined ||
+      patch.source !== undefined ||
+      patch.assets !== undefined ||
+      patch.socialSlides !== undefined;
+    const schedulesInstagram =
+      resultingStatus === "scheduled" &&
+      resultingSchedule &&
+      resultingChannels.includes("instagram") &&
+      (current.status !== "scheduled" || patch.scheduledAt !== undefined || changesInstagramPreview);
+    if (schedulesInstagram && Date.parse(resultingSchedule) < Date.now() + instagramScheduleNoticeMs) {
+      throw new Error("La programación de Instagram necesita al menos una hora de margen desde la última vista previa");
     }
     if (resultingStatus === "scheduled" && !instagramPhotoRightsReadiness({ ...current, ...patch }).ready) {
       throw new InstagramPhotoRightsBlockedError();
