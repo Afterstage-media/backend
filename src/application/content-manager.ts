@@ -1274,6 +1274,67 @@ export class ContentManager {
     }
   }
 
+  /** Reorders or selects media already attached to an Instagram draft without re-uploading or reclassifying it. */
+  async selectInstagramPublicationMedia(publicationId: string, assetIds: readonly string[]): Promise<ContentItem> {
+    const item = await this.required(publicationId);
+    if (item.status !== "draft" || !item.channels.includes("instagram")) {
+      throw new Error("Solo se pueden seleccionar medios de una publicación de Instagram que siga en borrador");
+    }
+    if (!["carousel", "post", "story"].includes(item.type)) {
+      throw new Error("La selección de medios solo está disponible para posts, historias y carruseles de Instagram");
+    }
+    if (!item.socialRenderedAt || !item.assets.length) {
+      throw new Error("El borrador necesita una vista previa visual antes de seleccionar sus medios");
+    }
+    if ((item.socialSlides?.length ?? 0) > item.assets.length) {
+      throw new Error("Los medios y las fuentes del borrador no están alineados; actualizá la pieza antes de editarla");
+    }
+    const minAssets = item.type === "carousel" ? 2 : 1;
+    const maxAssets = item.type === "carousel" ? 9 : 1;
+    if (assetIds.length < minAssets || assetIds.length > maxAssets) {
+      throw new Error(
+        item.type === "carousel"
+          ? "Un carrusel de Instagram debe conservar entre dos y nueve láminas"
+          : "Un post o una historia de Instagram debe conservar una sola imagen",
+      );
+    }
+    if (new Set(assetIds).size !== assetIds.length) {
+      throw new Error("No se puede seleccionar dos veces el mismo medio para una publicación");
+    }
+
+    const selectedAssets = assetIds.map((assetId) => {
+      const index = item.assets.findIndex((asset) => asset.id === assetId);
+      if (index < 0) throw new Error("El medio seleccionado no pertenece a esta publicación");
+      return {
+        asset: item.assets[index]!,
+        slide: item.socialSlides?.[index] ?? { text: "", source: item.assets[index]! },
+      };
+    });
+    const assets = selectedAssets.map(({ asset }) => asset);
+    const socialSlides = selectedAssets.map(({ slide }) => slide);
+    const unchanged =
+      assets.length === item.assets.length &&
+      assets.every((asset, index) => asset.id === item.assets[index]!.id) &&
+      socialSlides.length === (item.socialSlides?.length ?? 0) &&
+      socialSlides.every(
+        (slide, index) =>
+          slide.text === item.socialSlides![index]!.text && slide.source.id === item.socialSlides![index]!.source.id,
+      );
+    if (unchanged) return item;
+
+    const updated = await this.store.updateIfStatus(publicationId, "draft", {
+      assets,
+      socialSlides,
+      socialRenderedAt: new Date().toISOString(),
+    });
+    if (!updated) {
+      throw new Error(
+        "El borrador cambió de estado mientras seleccionabas los medios. Volvé a cargarlo e intentá de nuevo.",
+      );
+    }
+    return updated;
+  }
+
   /** Compatibility name for existing HTTP callers; generation happens in the agent, not here. */
   async createNoteWithAi(input: unknown, idempotencyScope = "global"): Promise<ContentItem> {
     return this.createAgentNote(input, idempotencyScope);
