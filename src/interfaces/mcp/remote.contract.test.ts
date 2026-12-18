@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AiNewsManager } from "../../application/ai-news-manager.js";
 import type { ScrapedItem } from "../../domain/ai-news/types.js";
-import { ContentManager } from "../../application/content-manager.js";
+import { ContentManager, instagramPhotoRightsReadiness } from "../../application/content-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
 import { ContentStore } from "../../infrastructure/persistence/content-store.js";
@@ -345,6 +345,15 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.equal(selectedMediaDocument.socialSlides?.[0]?.source.photoRights?.review.status, "pending");
     assert.equal(selectedMediaDocument.socialSlides?.[1]?.source.photoRights?.review.status, "approved");
     assert.equal(selectedMediaDocument.socialSlides?.[1]?.source.photoRights?.review.reviewedBy, "reviewer-fixture");
+    assert.deepEqual(
+      instagramPhotoRightsReadiness(selectedMediaDocument).assets.map(({ assetId, status }) => ({ assetId, status })),
+      [
+        { assetId: posterAsset.id, status: "pending" },
+        { assetId: "fixture-source-1", status: "approved" },
+        { assetId: "fixture-source-2", status: "pending" },
+      ],
+      "el preflight revisa cada fuente en el orden seleccionado, incluso el afiche agregado",
+    );
     assert.ok(Date.parse(selectedMediaDocument.socialRenderedAt!) > Date.parse(firstPreviewAt));
     assert.equal((await manager.store.list()).length, countBeforeMediaSelection, "edita la misma nota sin duplicarla");
     const eventsAfterSelection = selectedMediaDocument.publicationEvents?.length;
@@ -383,6 +392,17 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
 
     await manager.update(fixtureCarousel.id, { status: "review" });
     await manager.update(fixtureCarousel.id, { status: "approved" });
+    const scheduleWithUnreviewedPoster = await manager
+      .update(fixtureCarousel.id, {
+        status: "scheduled",
+        scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      })
+      .catch((error: unknown) => error);
+    assert.ok(
+      scheduleWithUnreviewedPoster instanceof Error && /Instagram bloqueado/.test(scheduleWithUnreviewedPoster.message),
+      `el preflight debe bloquear los derechos pendientes: ${String(scheduleWithUnreviewedPoster)}`,
+    );
+    assert.equal((await manager.required(fixtureCarousel.id)).status, "approved");
     const shortSchedule = await manager
       .update(fixtureCarousel.id, {
         status: "scheduled",
