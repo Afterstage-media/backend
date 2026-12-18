@@ -392,17 +392,11 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
 
     await manager.update(fixtureCarousel.id, { status: "review" });
     await manager.update(fixtureCarousel.id, { status: "approved" });
-    const scheduleWithUnreviewedPoster = await manager
-      .update(fixtureCarousel.id, {
-        status: "scheduled",
-        scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
-      })
-      .catch((error: unknown) => error);
-    assert.ok(
-      scheduleWithUnreviewedPoster instanceof Error && /Instagram bloqueado/.test(scheduleWithUnreviewedPoster.message),
-      `el preflight debe bloquear los derechos pendientes: ${String(scheduleWithUnreviewedPoster)}`,
-    );
-    assert.equal((await manager.required(fixtureCarousel.id)).status, "approved");
+    const scheduleWithUnreviewedPoster = await manager.update(fixtureCarousel.id, {
+      status: "scheduled",
+      scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+    });
+    assert.equal(scheduleWithUnreviewedPoster.status, "scheduled", "la revisión de derechos ya no bloquea el flujo");
     const shortSchedule = await manager
       .update(fixtureCarousel.id, {
         status: "scheduled",
@@ -410,7 +404,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       })
       .catch((error: unknown) => error);
     assert.ok(shortSchedule instanceof Error && /una hora/.test(shortSchedule.message));
-    assert.equal((await manager.required(fixtureCarousel.id)).status, "approved");
+    assert.equal((await manager.required(fixtureCarousel.id)).status, "scheduled");
     const nonDraftSelection = await client.callTool({
       name: "seleccionar_ordenar_medios_instagram",
       arguments: mediaSelectionArguments,

@@ -2280,7 +2280,7 @@ export const createRemoteMcpServer = (
     {
       title: "Publicar ahora en Instagram por decisión del administrador",
       description:
-        "Publica una única nota aprobada o fallida destinada solo a Instagram. Usá esta acción únicamente si un administrador ordenó publicar esa pieza específica. No modifica la revisión de derechos ni habilita reintentos automáticos con esa excepción.",
+        "Publica una única nota aprobada o fallida destinada solo a Instagram. Usá esta acción únicamente si un administrador ordenó publicar esa pieza específica. La información de procedencia y crédito queda en la ficha, pero la revisión de derechos no bloquea el envío. No habilita reintentos automáticos.",
       inputSchema: {
         id: z.string().trim().min(1).max(180),
         confirmManualPublication: z.literal(true),
