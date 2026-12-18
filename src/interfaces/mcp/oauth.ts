@@ -14,6 +14,8 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import type { McpEventSubscription, McpEventSubscriptionStore } from "./events.js";
+import { encryptSecret, decryptSecret } from "../../infrastructure/security/secret-box.js";
 import type { Actor, Role, UserDirectory } from "../http/security.js";
 
 export const mcpScopes = [
@@ -102,7 +104,7 @@ export type McpAccessGrant = {
   expiresAt: number;
 };
 
-export interface McpOAuthStore {
+export interface McpOAuthStore extends McpEventSubscriptionStore {
   getClient(clientId: string): Promise<OAuthClientInformationFull | undefined>;
   registerClient(client: OAuthClientInformationFull): Promise<OAuthClientInformationFull>;
   createPendingAuthorization(input: Omit<PendingAuthorization, "id">): Promise<string>;
@@ -131,12 +133,13 @@ const escapeHtml = (value: string): string =>
     (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character,
   );
 
-export class MongoMcpOAuthStore implements McpOAuthStore {
+export class MongoMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionStore {
   private readonly clients: Collection<OAuthDocument>;
   private readonly pending: Collection<OAuthDocument>;
   private readonly codes: Collection<OAuthDocument>;
   private readonly accessTokens: Collection<OAuthDocument>;
   private readonly refreshTokens: Collection<OAuthDocument>;
+  private readonly eventSubscriptions: Collection<OAuthDocument>;
 
   constructor(db: Db) {
     this.clients = db.collection("mcp_oauth_clients");
@@ -144,6 +147,7 @@ export class MongoMcpOAuthStore implements McpOAuthStore {
     this.codes = db.collection("mcp_oauth_codes");
     this.accessTokens = db.collection("mcp_oauth_access_tokens");
     this.refreshTokens = db.collection("mcp_oauth_refresh_tokens");
+    this.eventSubscriptions = db.collection("mcp_event_subscriptions");
   }
 
   async init(): Promise<void> {
@@ -152,6 +156,7 @@ export class MongoMcpOAuthStore implements McpOAuthStore {
       this.codes.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
       this.accessTokens.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
       this.refreshTokens.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
+      this.eventSubscriptions.createIndex({ expiresAtDate: 1 }, { expireAfterSeconds: 0 }),
     ]);
   }
 
@@ -312,14 +317,40 @@ export class MongoMcpOAuthStore implements McpOAuthStore {
     ]);
     return access.matchedCount > 0 || refresh.matchedCount > 0;
   }
+
+  async putEventSubscription(subscription: McpEventSubscription): Promise<void> {
+    await this.eventSubscriptions.replaceOne(
+      { _id: subscription.id, ownerId: subscription.ownerId },
+      {
+        _id: subscription.id,
+        ...subscription,
+        secret: encryptSecret(subscription.secret),
+        expiresAtDate: new Date(subscription.expiresAt),
+      },
+      { upsert: true },
+    );
+  }
+
+  async getEventSubscription(ownerId: string, id: string): Promise<McpEventSubscription | undefined> {
+    const doc = await this.eventSubscriptions.findOne({ _id: id, ownerId, expiresAtDate: { $gt: new Date() } });
+    if (!doc) return undefined;
+    const { _id: _ignored, expiresAtDate: _expiry, ...value } = doc;
+    const result = value as unknown as McpEventSubscription & { secret: string };
+    return { ...result, secret: decryptSecret(result.secret) };
+  }
+
+  async deleteEventSubscription(ownerId: string, id: string): Promise<boolean> {
+    return (await this.eventSubscriptions.deleteOne({ _id: id, ownerId })).deletedCount === 1;
+  }
 }
 
-export class MemoryMcpOAuthStore implements McpOAuthStore {
+export class MemoryMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionStore {
   private readonly clients = new Map<string, OAuthClientInformationFull>();
   private readonly pending = new Map<string, PendingAuthorization>();
   private readonly codes = new Map<string, AuthorizationCode>();
   private readonly accessTokens = new Map<string, AccessToken>();
   private readonly refreshTokens = new Map<string, RefreshToken>();
+  private readonly eventSubscriptions = new Map<string, McpEventSubscription>();
 
   async getClient(clientId: string) {
     return this.clients.get(clientId);
@@ -420,6 +451,20 @@ export class MemoryMcpOAuthStore implements McpOAuthStore {
       }
     }
     return found;
+  }
+
+  async putEventSubscription(subscription: McpEventSubscription): Promise<void> {
+    this.eventSubscriptions.set(subscription.id, { ...subscription });
+  }
+
+  async getEventSubscription(ownerId: string, id: string): Promise<McpEventSubscription | undefined> {
+    const subscription = this.eventSubscriptions.get(id);
+    return subscription?.ownerId === ownerId && Date.parse(subscription.expiresAt) > now() ? subscription : undefined;
+  }
+
+  async deleteEventSubscription(ownerId: string, id: string): Promise<boolean> {
+    const subscription = this.eventSubscriptions.get(id);
+    return subscription?.ownerId === ownerId ? this.eventSubscriptions.delete(id) : false;
   }
 }
 

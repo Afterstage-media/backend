@@ -15,6 +15,20 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { z } from "zod";
+import type { McpEventSubscriptionStore } from "./events.js";
+import {
+  eventsListRequestSchema,
+  eventsSubscribeRequestSchema,
+  eventsUnsubscribeRequestSchema,
+  parseWebhookSecret,
+  publicationEventDefinition,
+  subscriptionExpiresAt,
+  subscriptionIdentity,
+  validateCallbackUrl,
+  verifyCallbackChallenge,
+  type CallbackVerifier,
+} from "./events.js";
+import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { ContentManager } from "../../application/content-manager.js";
 import { BugReportManager } from "../../application/bug-report-manager.js";
 import { bugReportInputSchema } from "../../domain/bug-reports/types.js";
@@ -539,11 +553,63 @@ export const createRemoteMcpServer = (
   correlationId?: string,
   aiNews?: AiNewsManager,
   bugReports?: BugReportManager,
+  eventSubscriptions?: McpEventSubscriptionStore,
+  verifyEventCallback: CallbackVerifier = verifyCallbackChallenge,
 ) => {
   const server = new McpServer({
     name: "afterstage-notes",
     version: "1.0.0",
   });
+  if (process.env.MCP_EVENTS_ENABLED === "true" && eventSubscriptions) {
+    server.server.registerCapabilities({ events: {} } as never);
+    server.server.setRequestHandler(eventsListRequestSchema, async () => ({
+      events: roles?.some((role) => role === "admin" || role === "editor") ? [publicationEventDefinition] : [],
+    }));
+    server.server.setRequestHandler(eventsSubscribeRequestSchema, async ({ params }, extra) => {
+      const ownerId = typeof extra.authInfo?.extra?.userId === "string" ? extra.authInfo.extra.userId : undefined;
+      if (!ownerId || !roles?.some((role) => role === "admin" || role === "editor"))
+        throw new McpError(ErrorCode.InvalidRequest, "No autorizado para suscribirse a novedades editoriales");
+      if (Object.keys(params.arguments).length)
+        throw new McpError(ErrorCode.InvalidParams, "La suscripción no acepta filtros");
+      let secret: string;
+      let callbackUrl: URL;
+      try {
+        secret = params.delivery.secret;
+        parseWebhookSecret(secret);
+        callbackUrl = validateCallbackUrl(params.delivery.url);
+      } catch {
+        throw new McpError(ErrorCode.InvalidParams, "Se requiere un destino HTTPS público y una clave webhook válida");
+      }
+      const id = subscriptionIdentity(ownerId, callbackUrl.toString(), params.name, params.arguments);
+      try {
+        await verifyEventCallback(callbackUrl.toString(), secret, id);
+      } catch (error) {
+        const reason =
+          error instanceof Error &&
+          ["callback_unreachable", "callback_not_public", "challenge_failed"].includes(error.message)
+            ? error.message
+            : "challenge_failed";
+        throw new McpError(-32015, "No se pudo verificar el destino webhook", { reason });
+      }
+      const refreshBefore = subscriptionExpiresAt();
+      await eventSubscriptions.putEventSubscription({
+        id,
+        ownerId,
+        name: params.name,
+        arguments: {},
+        callbackUrl: callbackUrl.toString(),
+        secret,
+        expiresAt: refreshBefore,
+        active: true,
+      });
+      return { id, refreshBefore, cursor: null, truncated: false };
+    });
+    server.server.setRequestHandler(eventsUnsubscribeRequestSchema, async ({ params }, extra) => {
+      const ownerId = typeof extra.authInfo?.extra?.userId === "string" ? extra.authInfo.extra.userId : undefined;
+      if (!ownerId) throw new McpError(ErrorCode.InvalidRequest, "Se requiere una sesión autenticada");
+      return { unsubscribed: await eventSubscriptions.deleteEventSubscription(ownerId, params.id) };
+    });
+  }
   const allowedTools = roles ? toolsAllowedForRoles(roles) : undefined;
   const mailboxManager = mailbox ? new MailboxManager(mailbox, undefined, press) : undefined;
   const templates = socialTemplates ?? new MemorySocialTemplateStore();
@@ -3467,6 +3533,7 @@ export const mountRemoteMcp = (
         (request as typeof request & { correlationId?: string }).correlationId,
         aiNews,
         bugReports,
+        store,
       );
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);
