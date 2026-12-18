@@ -12,13 +12,47 @@ export type McpEventSubscription = {
   callbackUrl: string;
   secret: string;
   expiresAt: string;
+  createdAt: string;
   active: true;
+};
+
+export type McpEventDelivery = {
+  id: string;
+  eventId: string;
+  publicationId: string;
+  revision: string;
+  subscriptionId: string;
+  status: "pending" | "in_flight" | "retry" | "delivered" | "dead" | "obsolete";
+  attempts: number;
+  nextAttemptAt: string;
+  leaseToken?: string;
+  leaseExpiresAt?: string;
+  lastErrorCategory?: string;
+  deliveredAt?: string;
 };
 
 export interface McpEventSubscriptionStore {
   putEventSubscription(subscription: McpEventSubscription): Promise<void>;
   getEventSubscription(ownerId: string, id: string): Promise<McpEventSubscription | undefined>;
   deleteEventSubscription(ownerId: string, id: string): Promise<boolean>;
+  listActiveEventSubscriptions(name: McpEventSubscription["name"], at: string): Promise<McpEventSubscription[]>;
+  ensureEventDelivery(delivery: McpEventDelivery): Promise<void>;
+  claimEventDelivery(
+    id: string,
+    leaseToken: string,
+    now: string,
+    leaseMs: number,
+    maxAttempts: number,
+  ): Promise<McpEventDelivery | undefined>;
+  finishEventDelivery(
+    id: string,
+    leaseToken: string,
+    outcome:
+      | { status: "delivered"; at: string }
+      | { status: "obsolete" }
+      | { status: "retry" | "dead"; nextAttemptAt?: string; category: string },
+  ): Promise<boolean>;
+  expireExhaustedEventDeliveries(at: string, maxAttempts: number): Promise<number>;
 }
 
 export const eventsListRequestSchema = z.object({
@@ -138,7 +172,10 @@ export const verifiedCallbackRequest = async (
         method: "POST",
         headers: { ...headers, "content-length": Buffer.byteLength(body) },
         timeout: timeoutMs,
-        lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+        lookup: (_hostname, options, callback) => {
+          if (options && typeof options === "object" && "all" in options && options.all) callback(null, [pinned]);
+          else callback(null, pinned.address, pinned.family);
+        },
       },
       (response) => {
         let responseBody = "";
@@ -237,3 +274,6 @@ export const challengeMatches = (expected: string, responseText: string): boolea
 
 export const subscriptionExpiresAt = (now = Date.now()): string =>
   new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+export const eventDeliveryId = (eventId: string, subscriptionId: string): string =>
+  `del_${createHash("sha256").update(`${eventId}:${subscriptionId}`).digest("hex")}`;

@@ -592,6 +592,8 @@ export const createRemoteMcpServer = (
         throw new McpError(-32015, "No se pudo verificar el destino webhook", { reason });
       }
       const refreshBefore = subscriptionExpiresAt();
+      const existing = await eventSubscriptions.getEventSubscription(ownerId, id);
+      const createdAt = existing?.createdAt ?? new Date().toISOString();
       await eventSubscriptions.putEventSubscription({
         id,
         ownerId,
@@ -600,6 +602,7 @@ export const createRemoteMcpServer = (
         callbackUrl: callbackUrl.toString(),
         secret,
         expiresAt: refreshBefore,
+        createdAt,
         active: true,
       });
       return { id, refreshBefore, cursor: null, truncated: false };

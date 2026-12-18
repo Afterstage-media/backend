@@ -14,7 +14,7 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
-import type { McpEventSubscription, McpEventSubscriptionStore } from "./events.js";
+import type { McpEventDelivery, McpEventSubscription, McpEventSubscriptionStore } from "./events.js";
 import { encryptSecret, decryptSecret } from "../../infrastructure/security/secret-box.js";
 import type { Actor, Role, UserDirectory } from "../http/security.js";
 
@@ -140,6 +140,7 @@ export class MongoMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionSt
   private readonly accessTokens: Collection<OAuthDocument>;
   private readonly refreshTokens: Collection<OAuthDocument>;
   private readonly eventSubscriptions: Collection<OAuthDocument>;
+  private readonly eventDeliveries: Collection<OAuthDocument>;
 
   constructor(db: Db) {
     this.clients = db.collection("mcp_oauth_clients");
@@ -148,6 +149,7 @@ export class MongoMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionSt
     this.accessTokens = db.collection("mcp_oauth_access_tokens");
     this.refreshTokens = db.collection("mcp_oauth_refresh_tokens");
     this.eventSubscriptions = db.collection("mcp_event_subscriptions");
+    this.eventDeliveries = db.collection("mcp_event_deliveries");
   }
 
   async init(): Promise<void> {
@@ -157,6 +159,7 @@ export class MongoMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionSt
       this.accessTokens.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
       this.refreshTokens.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
       this.eventSubscriptions.createIndex({ expiresAtDate: 1 }, { expireAfterSeconds: 0 }),
+      this.eventDeliveries.createIndex({ status: 1, nextAttemptAt: 1 }),
     ]);
   }
 
@@ -340,7 +343,106 @@ export class MongoMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionSt
   }
 
   async deleteEventSubscription(ownerId: string, id: string): Promise<boolean> {
-    return (await this.eventSubscriptions.deleteOne({ _id: id, ownerId })).deletedCount === 1;
+    const removed = await this.eventSubscriptions.deleteOne({ _id: id, ownerId });
+    if (removed.deletedCount !== 1) return false;
+    await this.eventDeliveries.updateMany(
+      { subscriptionId: id, status: { $in: ["pending", "retry", "in_flight"] } },
+      {
+        $set: { status: "obsolete", lastErrorCategory: "subscription_removed" },
+        $unset: { leaseToken: "", leaseExpiresAt: "" },
+      },
+    );
+    return true;
+  }
+
+  async listActiveEventSubscriptions(name: McpEventSubscription["name"], at: string): Promise<McpEventSubscription[]> {
+    const expired = await this.eventSubscriptions
+      .find({ active: true, expiresAtDate: { $lte: new Date(at) } }, { projection: { _id: 1 } })
+      .toArray();
+    if (expired.length)
+      await this.eventDeliveries.updateMany(
+        { subscriptionId: { $in: expired.map(({ _id }) => _id) }, status: { $in: ["pending", "retry", "in_flight"] } },
+        {
+          $set: { status: "obsolete", lastErrorCategory: "subscription_expired" },
+          $unset: { leaseToken: "", leaseExpiresAt: "" },
+        },
+      );
+    const docs = await this.eventSubscriptions
+      .find({ name, active: true, expiresAtDate: { $gt: new Date(at) } })
+      .toArray();
+    return docs.map((doc) => {
+      const { _id: _ignored, expiresAtDate: _expiry, ...value } = doc;
+      const sub = value as unknown as McpEventSubscription & { secret: string };
+      return { ...sub, secret: decryptSecret(sub.secret) };
+    });
+  }
+
+  async ensureEventDelivery(delivery: McpEventDelivery): Promise<void> {
+    await this.eventDeliveries.updateOne(
+      { _id: delivery.id },
+      { $setOnInsert: { _id: delivery.id, ...delivery } },
+      { upsert: true },
+    );
+  }
+
+  async claimEventDelivery(
+    id: string,
+    leaseToken: string,
+    at: string,
+    leaseMs: number,
+    maxAttempts: number,
+  ): Promise<McpEventDelivery | undefined> {
+    const nowDate = new Date(at);
+    const result = await this.eventDeliveries.findOneAndUpdate(
+      {
+        _id: id,
+        attempts: { $lt: maxAttempts },
+        $or: [
+          { status: { $in: ["pending", "retry"] }, nextAttemptAt: { $lte: at } },
+          { status: "in_flight", leaseExpiresAt: { $lte: at } },
+        ],
+      },
+      {
+        $set: { status: "in_flight", leaseToken, leaseExpiresAt: new Date(nowDate.getTime() + leaseMs).toISOString() },
+        $inc: { attempts: 1 },
+      } as never,
+      { returnDocument: "after" },
+    );
+    if (!result) return undefined;
+    const { _id: _ignored, ...value } = result;
+    return value as unknown as McpEventDelivery;
+  }
+
+  async finishEventDelivery(
+    id: string,
+    leaseToken: string,
+    outcome:
+      | { status: "delivered"; at: string }
+      | { status: "obsolete" }
+      | { status: "retry" | "dead"; nextAttemptAt?: string; category: string },
+  ): Promise<boolean> {
+    const set: Record<string, unknown> = { status: outcome.status };
+    if (outcome.status === "delivered") set.deliveredAt = outcome.at;
+    if (outcome.status === "retry" || outcome.status === "dead") {
+      set.lastErrorCategory = outcome.category;
+      if (outcome.nextAttemptAt) set.nextAttemptAt = outcome.nextAttemptAt;
+    }
+    const updated = await this.eventDeliveries.updateOne(
+      { _id: id, status: "in_flight", leaseToken },
+      { $set: set, $unset: { leaseToken: "", leaseExpiresAt: "" } },
+    );
+    return updated.matchedCount === 1;
+  }
+
+  async expireExhaustedEventDeliveries(at: string, maxAttempts: number): Promise<number> {
+    const result = await this.eventDeliveries.updateMany(
+      { status: "in_flight", attempts: { $gte: maxAttempts }, leaseExpiresAt: { $lte: at } },
+      {
+        $set: { status: "dead", lastErrorCategory: "lease_expired_exhausted" },
+        $unset: { leaseToken: "", leaseExpiresAt: "" },
+      },
+    );
+    return result.modifiedCount;
   }
 }
 
@@ -351,6 +453,7 @@ export class MemoryMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionS
   private readonly accessTokens = new Map<string, AccessToken>();
   private readonly refreshTokens = new Map<string, RefreshToken>();
   private readonly eventSubscriptions = new Map<string, McpEventSubscription>();
+  private readonly eventDeliveries = new Map<string, McpEventDelivery>();
 
   async getClient(clientId: string) {
     return this.clients.get(clientId);
@@ -464,7 +567,99 @@ export class MemoryMcpOAuthStore implements McpOAuthStore, McpEventSubscriptionS
 
   async deleteEventSubscription(ownerId: string, id: string): Promise<boolean> {
     const subscription = this.eventSubscriptions.get(id);
-    return subscription?.ownerId === ownerId ? this.eventSubscriptions.delete(id) : false;
+    if (subscription?.ownerId !== ownerId) return false;
+    this.eventSubscriptions.delete(id);
+    for (const delivery of this.eventDeliveries.values()) {
+      if (delivery.subscriptionId === id && ["pending", "retry", "in_flight"].includes(delivery.status)) {
+        delivery.status = "obsolete";
+        delivery.lastErrorCategory = "subscription_removed";
+        delete delivery.leaseToken;
+        delete delivery.leaseExpiresAt;
+      }
+    }
+    return true;
+  }
+
+  async listActiveEventSubscriptions(name: McpEventSubscription["name"], at: string): Promise<McpEventSubscription[]> {
+    const expired = [...this.eventSubscriptions.values()].filter((sub) => sub.active && sub.expiresAt <= at);
+    for (const subscription of expired) {
+      for (const delivery of this.eventDeliveries.values()) {
+        if (
+          delivery.subscriptionId === subscription.id &&
+          ["pending", "retry", "in_flight"].includes(delivery.status)
+        ) {
+          delivery.status = "obsolete";
+          delivery.lastErrorCategory = "subscription_expired";
+          delete delivery.leaseToken;
+          delete delivery.leaseExpiresAt;
+        }
+      }
+    }
+    return [...this.eventSubscriptions.values()].filter((sub) => sub.name === name && sub.active && sub.expiresAt > at);
+  }
+
+  async ensureEventDelivery(delivery: McpEventDelivery): Promise<void> {
+    if (!this.eventDeliveries.has(delivery.id)) this.eventDeliveries.set(delivery.id, { ...delivery });
+  }
+
+  async claimEventDelivery(
+    id: string,
+    leaseToken: string,
+    at: string,
+    leaseMs: number,
+    maxAttempts: number,
+  ): Promise<McpEventDelivery | undefined> {
+    const delivery = this.eventDeliveries.get(id);
+    if (!delivery || delivery.attempts >= maxAttempts) return undefined;
+    const eligible =
+      ((delivery.status === "pending" || delivery.status === "retry") && delivery.nextAttemptAt <= at) ||
+      (delivery.status === "in_flight" && Boolean(delivery.leaseExpiresAt && delivery.leaseExpiresAt <= at));
+    if (!eligible) return undefined;
+    delivery.status = "in_flight";
+    delivery.attempts += 1;
+    delivery.leaseToken = leaseToken;
+    delivery.leaseExpiresAt = new Date(Date.parse(at) + leaseMs).toISOString();
+    return { ...delivery };
+  }
+
+  async finishEventDelivery(
+    id: string,
+    leaseToken: string,
+    outcome:
+      | { status: "delivered"; at: string }
+      | { status: "obsolete" }
+      | { status: "retry" | "dead"; nextAttemptAt?: string; category: string },
+  ): Promise<boolean> {
+    const delivery = this.eventDeliveries.get(id);
+    if (!delivery || delivery.status !== "in_flight" || delivery.leaseToken !== leaseToken) return false;
+    delivery.status = outcome.status;
+    delete delivery.leaseToken;
+    delete delivery.leaseExpiresAt;
+    if (outcome.status === "delivered") delivery.deliveredAt = outcome.at;
+    if (outcome.status === "retry" || outcome.status === "dead") {
+      delivery.lastErrorCategory = outcome.category;
+      if (outcome.nextAttemptAt) delivery.nextAttemptAt = outcome.nextAttemptAt;
+    }
+    return true;
+  }
+
+  async expireExhaustedEventDeliveries(at: string, maxAttempts: number): Promise<number> {
+    let expired = 0;
+    for (const delivery of this.eventDeliveries.values()) {
+      if (
+        delivery.status === "in_flight" &&
+        delivery.attempts >= maxAttempts &&
+        delivery.leaseExpiresAt !== undefined &&
+        delivery.leaseExpiresAt <= at
+      ) {
+        delivery.status = "dead";
+        delivery.lastErrorCategory = "lease_expired_exhausted";
+        delete delivery.leaseToken;
+        delete delivery.leaseExpiresAt;
+        expired += 1;
+      }
+    }
+    return expired;
   }
 }
 

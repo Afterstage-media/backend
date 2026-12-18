@@ -3,9 +3,15 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { ContentManager } from "../../application/content-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
+import { dispatchPendingMcpEvents } from "../../application/mcp-event-dispatcher.js";
+import { ContentStore } from "../../infrastructure/persistence/content-store.js";
+import { contentInputSchema } from "../../domain/content/types.js";
 import { MemoryMcpOAuthStore } from "./oauth.js";
 import { createRemoteMcpServer } from "./remote.js";
 import {
@@ -30,12 +36,13 @@ const connect = async (
   eventFlag: boolean,
   ownerId = "owner-a",
   verifier: (url: string, secret: string, id: string) => Promise<void> = async () => {},
+  manager = new ContentManager(),
 ) => {
   if (eventFlag) process.env.MCP_EVENTS_ENABLED = "true";
   else delete process.env.MCP_EVENTS_ENABLED;
   const store = new MemoryMcpOAuthStore();
   const server = createRemoteMcpServer(
-    new ContentManager(),
+    manager,
     new PressManager(),
     new DirectoryManager(),
     ["editor"],
@@ -70,7 +77,7 @@ const connect = async (
   await server.connect(serverTransport);
   const client = new Client({ name: "events-contract-test", version: "1.0.0" });
   await client.connect(clientTransport);
-  return { client, server, store, serverMessages };
+  return { client, server, store, serverMessages, manager };
 };
 
 test("MCP Events está apagado por defecto", async () => {
@@ -226,4 +233,260 @@ test("firma el challenge y rechaza callbacks que resuelven a loopback", async ()
   assert.equal(challenge.headers["webhook-id"].startsWith("msg_verification_"), true);
   assert.equal(challenge.headers["X-MCP-Subscription-Id"], "sub_fixture");
   await assert.rejects(verifiedCallbackRequest("https://localhost:443/callback", "{}", {}), /callback_not_public/);
+});
+
+test("reclama un envío con lease único y cierra el claim agotado tras una caída", async () => {
+  const store = new MemoryMcpOAuthStore();
+  let at = new Date("2026-12-18T12:00:00.000Z");
+  await store.ensureEventDelivery({
+    id: "delivery-fixture",
+    eventId: "event-fixture",
+    publicationId: "publication-fixture",
+    revision: "revision-fixture",
+    subscriptionId: "subscription-fixture",
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: at.toISOString(),
+  });
+  const first = await store.claimEventDelivery("delivery-fixture", "lease-1", at.toISOString(), 1000, 5);
+  assert.equal(first?.attempts, 1);
+  assert.equal(
+    await store.claimEventDelivery("delivery-fixture", "racing-lease", at.toISOString(), 1000, 5),
+    undefined,
+  );
+  for (let attempt = 2; attempt <= 5; attempt += 1) {
+    at = new Date(at.getTime() + 1001);
+    const claim = await store.claimEventDelivery("delivery-fixture", `lease-${attempt}`, at.toISOString(), 1000, 5);
+    assert.equal(claim?.attempts, attempt);
+  }
+  at = new Date(at.getTime() + 1001);
+  assert.equal(await store.expireExhaustedEventDeliveries(at.toISOString(), 5), 1);
+  assert.equal(
+    await store.claimEventDelivery("delivery-fixture", "after-exhaustion", at.toISOString(), 1000, 5),
+    undefined,
+  );
+});
+
+test("recorre descubrimiento, challenge, borrador, entrega con lease/retry, revisión y baja", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-mcp-events-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const secret = `whsec_${Buffer.alloc(24, 5).toString("base64")}`;
+  const { client, server, store } = await connect(true, "owner-e2e", async () => {}, manager);
+  try {
+    const available = await client.request(request("events/list"), responseSchema);
+    assert.equal((available.events?.[0] as { name: string }).name, "publication.ready_for_review");
+    const subscriptionResult = await client.request(
+      request("events/subscribe", {
+        name: "publication.ready_for_review",
+        arguments: {},
+        delivery: { mode: "webhook", url: "https://receiver.example.test/notify", secret },
+      }),
+      responseSchema,
+    );
+    const subscriptionId = subscriptionResult.id!;
+    const created = await manager.store.create(
+      contentInputSchema.parse({
+        title: "Fixture aislado",
+        status: "draft",
+        channels: ["instagram"],
+        instagramCopy: "Copy de fixture",
+        socialTemplateId: "fixture-template",
+        socialTemplateVersion: 1,
+        socialTemplateData: { headline: "Fixture" },
+      }),
+    );
+    const renderedAt = new Date().toISOString();
+    const ready = await manager.store.update(created.id, {
+      assets: [
+        {
+          id: "fixture-asset",
+          url: "https://media.example.test/fixture.jpg",
+          localPath: "",
+          mediaType: "image",
+          altText: "Imagen de fixture",
+          credit: "Fixture",
+        },
+      ],
+      socialRenderedAt: renderedAt,
+    });
+    const originalEvent = ready?.publicationEvents?.[0];
+    assert.ok(originalEvent);
+    let fixedNow = new Date(Date.now() + 1000);
+    let sendCount = 0;
+    const headersSeen: Array<Record<string, string>> = [];
+    const firstDelivery = await Promise.all([
+      dispatchPendingMcpEvents(manager.store, store, {
+        now: () => fixedNow,
+        transport: async (_url, body, headers) => {
+          sendCount += 1;
+          headersSeen.push(headers);
+          assert.equal(JSON.parse(body).eventId, originalEvent.id);
+          return { status: 503, body: "" };
+        },
+      }),
+      dispatchPendingMcpEvents(manager.store, store, {
+        now: () => fixedNow,
+        transport: async () => {
+          sendCount += 1;
+          return { status: 204, body: "" };
+        },
+      }),
+    ]);
+    assert.equal(sendCount, 1, "el lease impide doble envío concurrente");
+    assert.equal(
+      firstDelivery.reduce((sum, result) => sum + (result.status === "ran" ? result.retried : 0), 0),
+      1,
+    );
+    assert.equal(headersSeen[0]?.["webhook-id"], originalEvent.id);
+
+    fixedNow = new Date(fixedNow.getTime() + 61_000);
+    const retry = await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => fixedNow,
+      transport: async (_url, body, headers) => {
+        sendCount += 1;
+        headersSeen.push(headers);
+        assert.equal(JSON.parse(body).eventId, originalEvent.id);
+        return { status: 202, body: "" };
+      },
+    });
+    assert.equal(retry.status, "ran");
+    assert.equal(retry.delivered, 1);
+    assert.equal(
+      headersSeen.at(-1)?.["webhook-id"],
+      headersSeen[0]?.["webhook-id"],
+      "reintenta con el mismo webhook-id",
+    );
+    await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => fixedNow,
+      transport: async () => {
+        sendCount += 1;
+        return { status: 204, body: "" };
+      },
+    });
+    assert.equal(sendCount, 2, "el evento entregado queda deduplicado");
+
+    const edited = await manager.store.update(created.id, { instagramCopy: "Revisión actualizada de fixture" });
+    const revisedEvent = edited?.publicationEvents?.find((event) => event.id !== originalEvent.id);
+    assert.ok(revisedEvent);
+    const staleDraft = await manager.store.create(
+      contentInputSchema.parse({
+        title: "Fixture obsoleto",
+        status: "draft",
+        channels: ["instagram"],
+        instagramCopy: "Versión inicial",
+        socialTemplateId: "fixture-template",
+        socialTemplateVersion: 1,
+        socialTemplateData: { headline: "Versión inicial" },
+      }),
+    );
+    const staleReady = await manager.store.update(staleDraft.id, {
+      assets: [
+        {
+          id: "fixture-stale-asset",
+          url: "https://media.example.test/fixture-stale.jpg",
+          localPath: "",
+          mediaType: "image",
+          altText: "Imagen de fixture",
+          credit: "Fixture",
+        },
+      ],
+      socialRenderedAt: new Date().toISOString(),
+    });
+    const staleEvent = staleReady?.publicationEvents?.[0];
+    assert.ok(staleEvent);
+    const staleCurrent = await manager.store.update(staleDraft.id, {
+      instagramCopy: "Versión corregida antes del envío",
+    });
+    const staleReplacement = staleCurrent?.publicationEvents?.find((event) => event.id !== staleEvent.id);
+    assert.ok(staleReplacement);
+    fixedNow = new Date(fixedNow.getTime() + 1000);
+    const revisionsSent: string[] = [];
+    const revisionResult = await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => fixedNow,
+      transport: async (_url, body) => {
+        revisionsSent.push(JSON.parse(body).data.revision);
+        return { status: 204, body: "" };
+      },
+    });
+    assert.deepEqual(
+      revisionsSent.sort(),
+      [revisedEvent.revision, staleReplacement.revision].sort(),
+      "solo se envían revisiones actuales",
+    );
+    assert.equal(revisionResult.status, "ran");
+    if (revisionResult.status !== "ran") throw new Error("dispatcher disabled during test");
+    assert.equal(revisionResult.obsolete, 1);
+
+    const exhaustedDraft = await manager.store.create(
+      contentInputSchema.parse({
+        title: "Fixture con reintentos acotados",
+        status: "draft",
+        channels: ["instagram"],
+        instagramCopy: "Fixture retry",
+        socialTemplateId: "fixture-template",
+        socialTemplateVersion: 1,
+        socialTemplateData: { headline: "Fixture retry" },
+      }),
+    );
+    await manager.store.update(exhaustedDraft.id, {
+      assets: [
+        {
+          id: "fixture-retry-asset",
+          url: "https://media.example.test/fixture-retry.jpg",
+          localPath: "",
+          mediaType: "image",
+          altText: "Imagen de fixture",
+          credit: "Fixture",
+        },
+      ],
+      socialRenderedAt: new Date().toISOString(),
+    });
+    let failedAttempts = 0;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      fixedNow = new Date(fixedNow.getTime() + 2 * 60 * 60 * 1000);
+      await dispatchPendingMcpEvents(manager.store, store, {
+        now: () => fixedNow,
+        transport: async () => {
+          failedAttempts += 1;
+          return { status: 503, body: "" };
+        },
+      });
+    }
+    assert.equal(failedAttempts, 5);
+    await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => new Date(fixedNow.getTime() + 24 * 60 * 60 * 1000),
+      transport: async () => {
+        failedAttempts += 1;
+        return { status: 204, body: "" };
+      },
+    });
+    assert.equal(failedAttempts, 5, "se detiene tras el máximo de intentos");
+
+    await client.request(request("events/unsubscribe", { id: subscriptionId }), responseSchema);
+    const next = await manager.store.update(created.id, { instagramCopy: "Otra revisión tras la baja" });
+    assert.ok(next?.publicationEvents?.length);
+    const afterUnsubscribe = await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => new Date(fixedNow.getTime() + 1000),
+      transport: async () => {
+        sendCount += 1;
+        return { status: 204, body: "" };
+      },
+    });
+    assert.deepEqual(afterUnsubscribe, { status: "ran", delivered: 0, retried: 0, obsolete: 0 });
+    const disabled = await dispatchPendingMcpEvents(manager.store, store, {
+      enabled: false,
+      now: () => new Date(fixedNow.getTime() + 1000),
+      transport: async () => {
+        sendCount += 1;
+        return { status: 204, body: "" };
+      },
+    });
+    assert.deepEqual(disabled, { status: "disabled" });
+    assert.equal(sendCount, 2);
+  } finally {
+    await client.close();
+    await server.close();
+    delete process.env.MCP_EVENTS_ENABLED;
+  }
 });

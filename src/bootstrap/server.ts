@@ -6,6 +6,7 @@ import { prepareInstagramEditorial } from "../application/instagram-editorial.js
 import { argentinaParts, scheduleDueRecurringStories } from "../application/recurring-story-publisher.js";
 import { refreshInstagramLoginToken } from "../application/instagram-token-refresher.js";
 import { isEditorialJobDue } from "../application/editorial-scheduler.js";
+import { dispatchPendingMcpEvents } from "../application/mcp-event-dispatcher.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const {
@@ -74,6 +75,21 @@ const timer = setInterval(
   () =>
     void schedulerRun(async () => {
       await manager.publishDue();
+      if (process.env.MCP_EVENTS_ENABLED === "true" && persistence?.mcpOAuth) {
+        try {
+          const result = await dispatchPendingMcpEvents(manager.store, persistence.mcpOAuth, { enabled: true });
+          if (result.status === "ran" && (result.delivered > 0 || result.retried > 0 || result.obsolete > 0))
+            log("info", "mcp_event_delivery_cycle", {
+              delivered: result.delivered,
+              retried: result.retried,
+              obsolete: result.obsolete,
+            });
+        } catch (error) {
+          log("warn", "mcp_event_delivery_cycle_failed", {
+            errorType: error instanceof Error ? error.name : "UnknownError",
+          });
+        }
+      }
       const argentinaNow = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
       const dateKey = new Intl.DateTimeFormat("en-CA", {
         timeZone: "America/Argentina/Buenos_Aires",
