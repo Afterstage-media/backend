@@ -8,7 +8,12 @@ import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
 import { MemoryMcpOAuthStore } from "./oauth.js";
 import { createRemoteMcpServer } from "./remote.js";
-import { sendWebhookEvent, signedVerificationChallenge, verifiedCallbackRequest } from "./events.js";
+import {
+  sendWebhookEvent,
+  signedVerificationChallenge,
+  subscriptionIdentity,
+  verifiedCallbackRequest,
+} from "./events.js";
 
 const responseSchema = z.object({
   events: z.array(z.unknown()).optional(),
@@ -144,6 +149,28 @@ test("rechaza clave inválida y no persiste destino sin challenge satisfactorio"
       ),
     );
     assert.equal(await store.getEventSubscription("owner-a", "any-id"), undefined);
+    const validSecret = `whsec_${Buffer.alloc(24, 1).toString("base64")}`;
+    await assert.rejects(
+      client.request(
+        request("events/subscribe", {
+          name: "publication.ready_for_review",
+          arguments: {},
+          delivery: {
+            mode: "webhook",
+            url: "https://callback.example.test/events",
+            secret: validSecret,
+          },
+        }),
+        responseSchema,
+      ),
+    );
+    const id = subscriptionIdentity(
+      "owner-a",
+      "https://callback.example.test/events",
+      "publication.ready_for_review",
+      {},
+    );
+    assert.equal(await store.getEventSubscription("owner-a", id), undefined);
   } finally {
     await client.close();
     await server.close();
