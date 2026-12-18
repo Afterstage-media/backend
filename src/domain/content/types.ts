@@ -168,6 +168,7 @@ export type ContentItem = ContentInput & {
   instagramPublicationState?: "attempting" | "uncertain" | "published" | null;
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;
+  publicationEvents?: import("./publication-events.js").PublicationReadyEvent[];
 };
 
 export type InstagramMetrics = {

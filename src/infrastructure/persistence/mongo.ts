@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { publicationReadyEventFor } from "../../domain/content/publication-events.js";
 import { MongoClient, type Collection, type Db } from "mongodb";
 import { ContentManager } from "../../application/content-manager.js";
 import { PressManager } from "../../application/press-manager.js";
@@ -268,6 +269,7 @@ export class MongoContentStore implements ContentRepository {
       this.collection.createIndex({ slug: 1 }, { unique: true }),
       this.collection.createIndex({ scheduledAt: 1, status: 1 }),
       this.collection.createIndex({ idempotencyKey: 1 }, { unique: true, sparse: true }),
+      this.collection.createIndex({ "publicationEvents.name": 1, _id: 1 }),
       this.instagramRepostOperations.createIndex(
         { resourceKey: 1, status: 1 },
         { unique: true, partialFilterExpression: { status: "pending" } },
@@ -284,6 +286,56 @@ export class MongoContentStore implements ContentRepository {
     const documents = await this.collection
       .find(status ? { status } : {})
       .sort({ updatedAt: -1 })
+      .toArray();
+    return documents.map((document) => this.fromDocument(document));
+  }
+
+  async listPublicationEventCandidates(afterId: string | undefined, limit: number): Promise<ContentItem[]> {
+    const documents = await this.collection
+      .aggregate<MongoRecord>([
+        {
+          $match: {
+            "publicationEvents.name": "publication.ready_for_review",
+            ...(afterId ? { _id: { $gt: afterId } } : {}),
+          },
+        },
+        { $sort: { _id: 1 } },
+        { $limit: limit },
+        {
+          $project: {
+            _id: 1,
+            id: 1,
+            status: 1,
+            title: 1,
+            summary: 1,
+            instagramCopy: 1,
+            channels: 1,
+            tags: 1,
+            source: 1,
+            socialTemplateId: 1,
+            socialTemplateVersion: 1,
+            socialTemplateData: 1,
+            socialRenderedAt: 1,
+            visualSource: 1,
+            requiresRealPhoto: 1,
+            assets: {
+              $map: {
+                input: "$assets",
+                as: "asset",
+                in: {
+                  url: "$$asset.url",
+                  mediaType: "$$asset.mediaType",
+                  altText: "$$asset.altText",
+                  credit: "$$asset.credit",
+                  photoRights: "$$asset.photoRights",
+                },
+              },
+            },
+            publicationEvents: 1,
+            updatedAt: 1,
+          },
+        },
+      ])
       .toArray();
     return documents.map((document) => this.fromDocument(document));
   }
@@ -359,7 +411,11 @@ export class MongoContentStore implements ContentRepository {
       ...(patch.title ? { slug: slugify(patch.title) } : {}),
       updatedAt: timestamps(),
     });
-    await this.collection.updateOne({ _id: id }, { $set: values });
+    const event = publicationReadyEventFor({ ...current, ...values, id: current.id } as ContentItem);
+    await this.collection.updateOne({ _id: id }, {
+      $set: values,
+      ...(event ? { $addToSet: { publicationEvents: event } } : {}),
+    } as never);
     return this.get(id);
   }
 

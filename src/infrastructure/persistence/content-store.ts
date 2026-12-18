@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { withPublicationReadyEvent } from "../../domain/content/publication-events.js";
 import {
   type ContentInput,
   type ContentItem,
@@ -12,6 +13,7 @@ import {
 
 export interface ContentRepository {
   list(status?: ContentStatus): Promise<ContentItem[]>;
+  listPublicationEventCandidates(afterId: string | undefined, limit: number): Promise<ContentItem[]>;
   get(id: string): Promise<ContentItem | undefined>;
   findByIdempotencyKey(key: string): Promise<ContentItem | undefined>;
   create(input: ContentInput): Promise<ContentItem>;
@@ -152,6 +154,14 @@ export class ContentStore implements ContentRepository {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  async listPublicationEventCandidates(afterId: string | undefined, limit: number): Promise<ContentItem[]> {
+    return (await this.read()).contents
+      .filter((item) => item.publicationEvents?.some((event) => event.name === "publication.ready_for_review"))
+      .filter((item) => !afterId || item.id > afterId)
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .slice(0, limit);
+  }
+
   async get(id: string): Promise<ContentItem | undefined> {
     return (await this.read()).contents.find((item) => item.id === id);
   }
@@ -213,13 +223,13 @@ export class ContentStore implements ContentRepository {
       const index = database.contents.findIndex((item) => item.id === id);
       if (index < 0) return undefined;
       const current = database.contents[index]!;
-      const updated: ContentItem = {
+      const updated: ContentItem = withPublicationReadyEvent({
         ...current,
         ...patch,
         id: current.id,
         slug: patch.slug || (patch.title ? slugify(patch.title) : current.slug),
         updatedAt: new Date().toISOString(),
-      };
+      });
       database.contents[index] = updated;
       await this.write(database);
       return updated;
@@ -250,13 +260,13 @@ export class ContentStore implements ContentRepository {
       const index = database.contents.findIndex((item) => item.id === id && item.status === expectedStatus);
       if (index < 0) return undefined;
       const current = database.contents[index]!;
-      const updated: ContentItem = {
+      const updated: ContentItem = withPublicationReadyEvent({
         ...current,
         ...patch,
         id: current.id,
         slug: patch.slug || (patch.title ? slugify(patch.title) : current.slug),
         updatedAt: new Date().toISOString(),
-      };
+      });
       database.contents[index] = updated;
       await this.write(database);
       return updated;
