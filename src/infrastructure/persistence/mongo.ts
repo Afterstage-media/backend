@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { publicationReadyEventFor } from "../../domain/content/publication-events.js";
 import { MongoClient, type Collection, type Db } from "mongodb";
 import { ContentManager } from "../../application/content-manager.js";
 import { PressManager } from "../../application/press-manager.js";
@@ -359,7 +360,11 @@ export class MongoContentStore implements ContentRepository {
       ...(patch.title ? { slug: slugify(patch.title) } : {}),
       updatedAt: timestamps(),
     });
-    await this.collection.updateOne({ _id: id }, { $set: values });
+    const event = publicationReadyEventFor({ ...current, ...values, id: current.id } as ContentItem);
+    await this.collection.updateOne(
+      { _id: id },
+      { $set: values, ...(event ? { $addToSet: { publicationEvents: event } } : {}) } as never,
+    );
     return this.get(id);
   }
 

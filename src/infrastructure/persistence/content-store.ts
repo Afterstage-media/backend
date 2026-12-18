@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { withPublicationReadyEvent } from "../../domain/content/publication-events.js";
 import {
   type ContentInput,
   type ContentItem,
@@ -213,13 +214,13 @@ export class ContentStore implements ContentRepository {
       const index = database.contents.findIndex((item) => item.id === id);
       if (index < 0) return undefined;
       const current = database.contents[index]!;
-      const updated: ContentItem = {
+      const updated: ContentItem = withPublicationReadyEvent({
         ...current,
         ...patch,
         id: current.id,
         slug: patch.slug || (patch.title ? slugify(patch.title) : current.slug),
         updatedAt: new Date().toISOString(),
-      };
+      });
       database.contents[index] = updated;
       await this.write(database);
       return updated;
@@ -250,13 +251,13 @@ export class ContentStore implements ContentRepository {
       const index = database.contents.findIndex((item) => item.id === id && item.status === expectedStatus);
       if (index < 0) return undefined;
       const current = database.contents[index]!;
-      const updated: ContentItem = {
+      const updated: ContentItem = withPublicationReadyEvent({
         ...current,
         ...patch,
         id: current.id,
         slug: patch.slug || (patch.title ? slugify(patch.title) : current.slug),
         updatedAt: new Date().toISOString(),
-      };
+      });
       database.contents[index] = updated;
       await this.write(database);
       return updated;
