@@ -14,19 +14,22 @@ export type PublicationReadyEvent = {
 export const publicationReadyEventFor = (item: ContentItem): PublicationReadyEvent | undefined => {
   const hasPreview = Boolean(item.socialTemplateId && item.socialRenderedAt && item.assets.length > 0);
   const hasInstagramCopy = Boolean(item.instagramCopy.trim());
-  const hasInstagramVisual = item.channels.includes("instagram") && item.assets.some((asset) => asset.mediaType === "image" && asset.url);
+  const hasInstagramVisual =
+    item.channels.includes("instagram") && item.assets.some((asset) => asset.mediaType === "image" && asset.url);
   if (item.status !== "draft" || !hasPreview || !hasInstagramCopy || !hasInstagramVisual) return undefined;
 
   const revision = createHash("sha256")
-    .update(JSON.stringify({
-      title: item.title,
-      summary: item.summary,
-      instagramCopy: item.instagramCopy,
-      templateId: item.socialTemplateId,
-      templateVersion: item.socialTemplateVersion,
-      templateData: item.socialTemplateData,
-      assets: item.assets.map(({ url, altText, credit, photoRights }) => ({ url, altText, credit, photoRights })),
-    }))
+    .update(
+      JSON.stringify({
+        title: item.title,
+        summary: item.summary,
+        instagramCopy: item.instagramCopy,
+        templateId: item.socialTemplateId,
+        templateVersion: item.socialTemplateVersion,
+        templateData: item.socialTemplateData,
+        assets: item.assets.map(({ url, altText, credit, photoRights }) => ({ url, altText, credit, photoRights })),
+      }),
+    )
     .digest("hex");
   return {
     id: `evt_${createHash("sha256").update(`${item.id}:${revision}`).digest("hex")}`,

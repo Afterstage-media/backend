@@ -361,10 +361,10 @@ export class MongoContentStore implements ContentRepository {
       updatedAt: timestamps(),
     });
     const event = publicationReadyEventFor({ ...current, ...values, id: current.id } as ContentItem);
-    await this.collection.updateOne(
-      { _id: id },
-      { $set: values, ...(event ? { $addToSet: { publicationEvents: event } } : {}) } as never,
-    );
+    await this.collection.updateOne({ _id: id }, {
+      $set: values,
+      ...(event ? { $addToSet: { publicationEvents: event } } : {}),
+    } as never);
     return this.get(id);
   }
 

@@ -39,17 +39,28 @@ test("persiste una sola notificación por revisión de preview editorial elegibl
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-events-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const store = new ContentStore(directory);
-  const created = await store.create(contentInputSchema.parse({
-    title: "Novedad musical",
-    status: "draft",
-    channels: ["instagram"],
-    instagramCopy: "Copy rioplatense de revisión",
-    socialTemplateId: "template-1",
-    socialTemplateVersion: 1,
-    socialTemplateData: { headline: "Novedad" },
-  }));
+  const created = await store.create(
+    contentInputSchema.parse({
+      title: "Novedad musical",
+      status: "draft",
+      channels: ["instagram"],
+      instagramCopy: "Copy rioplatense de revisión",
+      socialTemplateId: "template-1",
+      socialTemplateVersion: 1,
+      socialTemplateData: { headline: "Novedad" },
+    }),
+  );
   const preview = {
-    assets: [{ id: "asset-1", url: "https://media.example/preview.jpg", localPath: "", mediaType: "image" as const, altText: "Preview fiel", credit: "Afterstage" }],
+    assets: [
+      {
+        id: "asset-1",
+        url: "https://media.example/preview.jpg",
+        localPath: "",
+        mediaType: "image" as const,
+        altText: "Preview fiel",
+        credit: "Afterstage",
+      },
+    ],
     socialRenderedAt: "2026-12-18T12:00:00.000Z",
   };
 
