@@ -33,7 +33,7 @@ test("la simulación no altera el estado editorial", async (context) => {
   assert.equal((await manager.required(created.id)).publishedAt, null);
 });
 
-test("bloquea publicación de fotos hasta validar derechos y contexto con revisión humana", async (context) => {
+test("permite programar/publicar fotos sin bloquear por revisión de derechos", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-photo-rights-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const manager = new ContentManager(
@@ -80,7 +80,6 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
     /El origen visual solo puede definirlo/,
   );
   assert.equal((await manager.required(item.id)).status, "approved");
-  await assert.rejects(() => manager.publish(item.id), /cada foto debe tener licencia/);
   await assert.rejects(
     () =>
       manager.reviewInstagramPhoto(
@@ -153,9 +152,7 @@ test("bloquea publicación de fotos hasta validar derechos y contexto con revisi
       [4, "missing"],
     ],
   );
-  const scheduled = await manager.update(item.id, { status: "scheduled", scheduledAt: "2030-01-01T10:00:00.000Z" });
-  await assert.rejects(() => manager.update(item.id, { assets: reviewed.assets }), /cada foto debe tener licencia/);
-  assert.deepEqual(await manager.required(item.id), scheduled);
+  await manager.update(item.id, { status: "scheduled", scheduledAt: "2030-01-01T10:00:00.000Z" });
   const published = await manager.publish(item.id);
   assert.equal(published.status, "published");
 });
@@ -270,7 +267,7 @@ test("la ruta programada respeta una hora, deduplica por día ART y no reintenta
   assert.equal(calls, 2, "un intento reservado con respuesta incierta no se reenvía");
 });
 
-test("publica una vez por decisión manual y no inventa una aprobación de la imagen", async (context) => {
+test("la programación publica sin revisión y evita un segundo envío manual", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-manual-post-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   let calls = 0;
@@ -294,9 +291,7 @@ test("publica una vez por decisión manual y no inventa una aprobación de la im
   // Legacy row created before the scheduling preflight was added.
   await manager.store.update(item.id, { status: "scheduled", scheduledAt: "2020-01-01T00:00:00.000Z" });
   await manager.publishDue();
-  assert.equal((await manager.required(item.id)).status, "failed");
-  assert.equal(calls, 0);
-  const published = await manager.publishInstagramOnAdminDecision(item.id);
+  const published = await manager.required(item.id);
   assert.equal(published.status, "published");
   assert.equal(published.remoteIds.instagram, "manual-remote-id");
   assert.equal(published.assets[0]?.photoRights, undefined);
@@ -351,7 +346,7 @@ test("rechaza foto de archivo si el copy la presenta como un evento actual", asy
   );
 });
 
-test("bloquea una publicación programada una sola vez y permite recuperarla tras revisar derechos", async (context) => {
+test("publica una programación aunque las fotos no tengan revisión de derechos", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-photo-scheduled-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const manager = new ContentManager(
@@ -396,35 +391,10 @@ test("bloquea una publicación programada una sola vez y permite recuperarla tra
     instagramPhotoRightsReadiness(approved).assets.map(({ status }) => status),
     ["pending"],
   );
-  await assert.rejects(
-    () => manager.update(item.id, { status: "scheduled", scheduledAt }),
-    /cada foto debe tener licencia/,
-  );
-  assert.deepEqual(await manager.required(item.id), approved);
-  // Legacy/imported scheduled rows remain protected by the publish-time check.
-  await manager.store.update(item.id, {
-    status: "scheduled",
-    scheduledAt: new Date(Date.now() - 1000).toISOString(),
-  });
+  await manager.update(item.id, { status: "scheduled", scheduledAt });
+  await manager.store.update(item.id, { scheduledAt: new Date(Date.now() - 1000).toISOString() });
   await manager.publishDue();
-  const blocked = await manager.required(item.id);
-  assert.equal(blocked.status, "failed");
-  assert.equal(blocked.scheduledAt, null);
-  assert.equal(blocked.nextAttemptAt, null);
-  await manager.publishDue();
-  assert.equal((await manager.required(item.id)).status, "failed");
-  const reviewed = await manager.reviewInstagramPhoto(
-    item.id,
-    1,
-    "editor-1",
-    "approved",
-    "Foto de archivo identificada de Banda Aurora en Niceto.",
-    true,
-    true,
-    true,
-  );
-  assert.equal(reviewed.assets[0]?.photoRights?.review.status, "approved");
-  assert.equal((await manager.publish(item.id)).status, "published");
+  assert.equal((await manager.required(item.id)).status, "published");
 });
 
 test("crea y deduplica una placa de marca sin imágenes de entrada", async (context) => {
@@ -470,13 +440,8 @@ test("crea y deduplica una placa de marca sin imágenes de entrada", async (cont
   await manager.update(created.id, { status: "review" });
   await manager.update(created.id, { status: "approved" });
   const scheduled = await manager.update(created.id, { status: "scheduled", scheduledAt: "2030-01-01T10:00:00.000Z" });
-  for (const patch of [
-    { assets: created.assets },
-    { socialSlides: [{ text: "Nueva fuente", source: created.assets[0] }] },
-  ]) {
-    await assert.rejects(() => manager.update(created.id, patch), /cada foto debe tener licencia/);
-    assert.deepEqual(await manager.required(created.id), scheduled);
-  }
+  assert.equal(scheduled.status, "scheduled");
+  assert.equal(instagramPhotoRightsReadiness(scheduled).ready, true);
   const replay = await manager.prepareEditorialGraphic(template, brief, slides);
   assert.equal(replay.id, created.id);
   await assert.rejects(
@@ -683,7 +648,7 @@ test("una nota ya publicada no se puede reprogramar para volver a enviarla", asy
   );
 });
 
-test("bloquea el recompartido de Instagram cuando faltan derechos aprobados", async (context) => {
+test("permite publicar y recompartir sin revisión de derechos", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-repost-instagram-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const calls: any[] = [];
@@ -703,14 +668,14 @@ test("bloquea el recompartido de Instagram cuando faltan derechos aprobados", as
   });
   await manager.update(created.id, { status: "review" });
   await manager.update(created.id, { status: "approved" });
-  await assert.rejects(() => manager.publish(created.id), /cada foto debe tener licencia/);
+  assert.equal((await manager.publish(created.id)).status, "published");
 
   const previousJwtSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = "content-manager-repost-test-secret";
   const idempotency = { key: "repost-1", actorId: "admin-1" };
   await manager.store.update(created.id, { status: "published" });
-  await assert.rejects(() => manager.repostInstagram(created.id, false, idempotency), /cada foto debe tener licencia/);
-  assert.equal(calls.length, 0);
+  await manager.repostInstagram(created.id, false, idempotency);
+  assert.equal(calls.length, 2);
   if (previousJwtSecret === undefined) delete process.env.JWT_SECRET;
   else process.env.JWT_SECRET = previousJwtSecret;
 });
@@ -1145,13 +1110,13 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.equal((await manager.required(carousel.id)).assets.length, 4);
 });
 
-test("un borrador sin foto real no se puede publicar y solo se libera al adjuntar una foto para revisar", async (context) => {
+test("un borrador necesita una foto real, pero no una revisión de derechos para publicar", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-photo-required-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const manager = new ContentManager(
     new ContentStore(directory),
     {} as AiWriter,
-    { publish: async () => assert.fail("La fixture no debe llegar al publicador") } as unknown as MetaPublisher,
+    { publish: async () => ({ instagram: "fixture-media" }) } as unknown as MetaPublisher,
     new MediaAssetStore(directory, "https://afterstage.test"),
   );
   const templates = new MemorySocialTemplateStore();
@@ -1164,8 +1129,7 @@ test("un borrador sin foto real no se puede publicar y solo se libera al adjunta
     instagramCopy: "La banda anunció el lanzamiento para marzo.",
     source: "https://label.example/news",
     tags: ["música", "Foto real pendiente"],
-    notes:
-      "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+    notes: "Foto real pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar un original válido.",
     idempotencyKey: "editorial-photo-required-fixture",
   };
   const draft = await manager.prepareEditorialGraphic(
@@ -1214,5 +1178,5 @@ test("un borrador sin foto real no se puede publicar y solo se libera al adjunta
   assert.equal(attached.visualSource, "photograph");
   assert.equal(attached.socialSlides?.length, 1);
   await manager.update(draft.id, { status: "approved" });
-  await assert.rejects(() => manager.publish(draft.id), /Instagram bloqueado/);
+  assert.equal((await manager.publish(draft.id)).status, "published");
 });

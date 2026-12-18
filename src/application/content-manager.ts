@@ -58,15 +58,6 @@ export class ContentIdempotentOperationError extends Error {
   }
 }
 
-export class InstagramPhotoRightsBlockedError extends Error {
-  constructor() {
-    super(
-      "Instagram bloqueado: cada foto debe tener licencia, permiso, autenticidad y relevancia aprobados por una persona",
-    );
-    this.name = "InstagramPhotoRightsBlockedError";
-  }
-}
-
 const instagramScheduleNoticeMs = 60 * 60 * 1000;
 
 /** Read-only normal-flow photo-rights preflight; does not authorize publishing. */
@@ -763,7 +754,7 @@ export class ContentManager {
               visualSource: "photograph" as const,
               notes: current.notes.replace(
                 /Foto real, afiche oficial o tapa pendiente\. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido\./,
-                "Foto real adjunta; verificar y aprobar sus derechos antes de publicar.",
+                "Foto real adjunta; se conserva su crédito y la procedencia disponible en la ficha.",
               ),
               socialSlides: updatedAssets.map((asset) => ({ text: asset.altText, source: asset })),
             }
@@ -1410,9 +1401,6 @@ export class ContentManager {
     if (schedulesInstagram && Date.parse(resultingSchedule) < Date.now() + instagramScheduleNoticeMs) {
       throw new Error("La programación de Instagram necesita al menos una hora de margen desde la última vista previa");
     }
-    if (resultingStatus === "scheduled" && !instagramPhotoRightsReadiness({ ...current, ...patch }).ready) {
-      throw new InstagramPhotoRightsBlockedError();
-    }
     const updated = await this.store.updateIfStatus(id, current.status, patch);
     if (!updated) {
       const latest = await this.store.get(id);
@@ -1654,22 +1642,6 @@ export class ContentManager {
       throw new Error("Solo se puede publicar contenido aprobado, programado o fallido");
     }
     if (!current.channels.length) throw new Error("Seleccioná al menos un canal antes de publicar");
-    const rights = instagramPhotoRightsReadiness(current);
-    const needsReview = !rights.ready;
-    const usesAdminDecision =
-      needsReview && hasAdminDecision && !rights.assets.some(({ status }) => status === "rejected");
-    if (needsReview && !usesAdminDecision) {
-      const error = new InstagramPhotoRightsBlockedError();
-      if (current.status === "scheduled" || current.status === "failed") {
-        await this.store.update(current.id, {
-          status: "failed",
-          scheduledAt: null,
-          nextAttemptAt: null,
-          lastError: error.message,
-        });
-      }
-      throw error;
-    }
     if (dryRun) {
       await this.publisher.publish(current, true);
       return current;
@@ -1744,7 +1716,7 @@ export class ContentManager {
             : message;
       const retryable =
         !outcomeUnsafe &&
-        !usesAdminDecision &&
+        !hasAdminDecision &&
         !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(safeMessage) &&
         attempts < 5;
       const retryAt = retryable
@@ -1777,14 +1749,6 @@ export class ContentManager {
     if (current.status !== "published") throw new Error("Solo se puede recompartir una nota publicada");
     if (!current.channels.includes("instagram")) throw new Error("La nota no tiene Instagram entre sus canales");
     if (!current.assets.length) throw new Error("Instagram requiere al menos una imagen con URL pública");
-    const photographs =
-      current.visualSource === "brand_graphic"
-        ? []
-        : (current.socialSlides?.map((slide) => slide.source) ?? current.assets);
-    if (photographs.some((photo) => photo.photoRights?.review.status !== "approved")) {
-      throw new InstagramPhotoRightsBlockedError();
-    }
-
     const instagramItem: ContentItem = {
       ...current,
       channels: ["instagram"],
