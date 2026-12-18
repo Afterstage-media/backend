@@ -58,6 +58,7 @@ let weeklyNewsAttempts = 0;
 let dailyNewsStoryCheckDate = "";
 let editorialDay = "";
 let metricsHour = "";
+const mcpEventScanState: { cursor?: string } = {};
 const recentEditorialContent = async () => {
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   return (await manager.store.list())
@@ -77,7 +78,11 @@ const timer = setInterval(
       await manager.publishDue();
       if (process.env.MCP_EVENTS_ENABLED === "true" && persistence?.mcpOAuth) {
         try {
-          const result = await dispatchPendingMcpEvents(manager.store, persistence.mcpOAuth, { enabled: true });
+          const result = await dispatchPendingMcpEvents(manager.store, persistence.mcpOAuth, {
+            enabled: true,
+            scanState: mcpEventScanState,
+            pageSize: 100,
+          });
           if (result.status === "ran" && (result.delivered > 0 || result.retried > 0 || result.obsolete > 0))
             log("info", "mcp_event_delivery_cycle", {
               delivered: result.delivered,

@@ -33,7 +33,13 @@ export type DispatchResult =
 export const dispatchPendingMcpEvents = async (
   content: ContentRepository,
   subscriptions: McpEventSubscriptionStore,
-  options: { enabled?: boolean; now?: () => Date; transport?: WebhookRequestTransport } = {},
+  options: {
+    enabled?: boolean;
+    now?: () => Date;
+    transport?: WebhookRequestTransport;
+    scanState?: { cursor?: string };
+    pageSize?: number;
+  } = {},
 ): Promise<DispatchResult> => {
   const enabled = options.enabled ?? process.env.MCP_EVENTS_ENABLED === "true";
   if (!enabled) return { status: "disabled" };
@@ -42,13 +48,23 @@ export const dispatchPendingMcpEvents = async (
   let retried = 0;
   let obsolete = 0;
   const now = options.now ?? (() => new Date());
-  const initialTime = now();
-  const time = initialTime.toISOString();
-  await subscriptions.expireExhaustedEventDeliveries(time, maxAttempts);
-  const activeSubscriptions = await subscriptions.listActiveEventSubscriptions("publication.ready_for_review", time);
+  const initialTime = now().toISOString();
+  await subscriptions.expireExhaustedEventDeliveries(initialTime, maxAttempts);
+  const activeSubscriptions = await subscriptions.listActiveEventSubscriptions(
+    "publication.ready_for_review",
+    initialTime,
+  );
   if (!activeSubscriptions.length) return { status: "ran", delivered, retried, obsolete };
 
-  for (const item of await content.list()) {
+  const scanState = options.scanState ?? {};
+  const candidates = await content.listPublicationEventCandidates(scanState.cursor, options.pageSize ?? 100);
+  if (!candidates.length) {
+    scanState.cursor = undefined;
+    return { status: "ran", delivered, retried, obsolete };
+  }
+  scanState.cursor = candidates[candidates.length - 1]!.id;
+
+  for (const item of candidates) {
     for (const event of item.publicationEvents ?? []) {
       if (event.name !== "publication.ready_for_review") continue;
       for (const snapshot of activeSubscriptions) {
@@ -65,8 +81,23 @@ export const dispatchPendingMcpEvents = async (
           nextAttemptAt: event.createdAt,
         };
         await subscriptions.ensureEventDelivery(pending);
+        const currentSubscriptionBeforeClaim = await subscriptions.getEventSubscription(snapshot.ownerId, snapshot.id);
+        const claimTime = now();
+        if (
+          !currentSubscriptionBeforeClaim ||
+          Date.parse(currentSubscriptionBeforeClaim.expiresAt) <= claimTime.getTime() ||
+          event.createdAt < currentSubscriptionBeforeClaim.createdAt ||
+          event.createdAt >= currentSubscriptionBeforeClaim.expiresAt
+        )
+          continue;
         const leaseToken = randomUUID();
-        const claim = await subscriptions.claimEventDelivery(id, leaseToken, time, leaseMs, maxAttempts);
+        const claim = await subscriptions.claimEventDelivery(
+          id,
+          leaseToken,
+          claimTime.toISOString(),
+          leaseMs,
+          maxAttempts,
+        );
         if (!claim) continue;
 
         try {
@@ -75,8 +106,25 @@ export const dispatchPendingMcpEvents = async (
             snapshot.ownerId,
             snapshot.id,
           );
-          if (!current || publicationRevisionFor(current) !== event.revision || !subscription) {
+          const sendAt = now();
+          if (
+            !current ||
+            publicationRevisionFor(current) !== event.revision ||
+            !subscription ||
+            Date.parse(subscription.expiresAt) <= sendAt.getTime() ||
+            event.createdAt < subscription.createdAt ||
+            event.createdAt >= subscription.expiresAt
+          ) {
             if (await subscriptions.finishEventDelivery(id, leaseToken, { status: "obsolete" })) obsolete += 1;
+            continue;
+          }
+          if (claim.leaseExpiresAt && Date.parse(claim.leaseExpiresAt) - sendAt.getTime() < 10_000) {
+            const outcome = await subscriptions.finishEventDelivery(id, leaseToken, {
+              status: "retry",
+              category: "lease_deadline_too_close",
+              nextAttemptAt: new Date(sendAt.getTime() + 1000).toISOString(),
+            });
+            if (outcome) retried += 1;
             continue;
           }
           const result = await sendWebhookEvent(

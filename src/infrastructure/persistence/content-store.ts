@@ -13,6 +13,7 @@ import {
 
 export interface ContentRepository {
   list(status?: ContentStatus): Promise<ContentItem[]>;
+  listPublicationEventCandidates(afterId: string | undefined, limit: number): Promise<ContentItem[]>;
   get(id: string): Promise<ContentItem | undefined>;
   findByIdempotencyKey(key: string): Promise<ContentItem | undefined>;
   create(input: ContentInput): Promise<ContentItem>;
@@ -151,6 +152,14 @@ export class ContentStore implements ContentRepository {
     return contents
       .filter((item) => !status || item.status === status)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async listPublicationEventCandidates(afterId: string | undefined, limit: number): Promise<ContentItem[]> {
+    return (await this.read()).contents
+      .filter((item) => item.publicationEvents?.some((event) => event.name === "publication.ready_for_review"))
+      .filter((item) => !afterId || item.id > afterId)
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .slice(0, limit);
   }
 
   async get(id: string): Promise<ContentItem | undefined> {

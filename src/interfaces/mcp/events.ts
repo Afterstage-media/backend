@@ -151,46 +151,84 @@ export const validateCallbackUrl = (value: string): URL => {
   return url;
 };
 
+export const withDeadline = async <T>(
+  operation: () => Promise<T>,
+  timeoutMs: number,
+  onTimeout: () => void,
+): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout();
+      reject(new Error("callback_timeout"));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation(), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+export type CallbackResolver = (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>;
+const defaultCallbackResolver: CallbackResolver = async (hostname) => {
+  const records = await lookup(hostname, { all: true, verbatim: true });
+  return records.flatMap(({ address, family }) => (family === 4 || family === 6 ? [{ address, family }] : []));
+};
+
 /** Resolve once and pin the checked public IP; https.request still verifies TLS against the original host. */
 export const verifiedCallbackRequest = async (
   urlValue: string,
   body: string,
   headers: Record<string, string>,
   timeoutMs = 5000,
+  resolver: CallbackResolver = defaultCallbackResolver,
 ): Promise<{ status: number; body: string }> => {
   const url = validateCallbackUrl(urlValue);
-  const records = await lookup(url.hostname, { all: true, verbatim: true });
-  if (!records.length || records.some(({ address }) => !isPublicIp(address))) throw new Error("callback_not_public");
-  const pinned = records[0]!;
-  return new Promise((resolve, reject) => {
-    const request = httpsRequest(
-      {
-        protocol: "https:",
-        hostname: url.hostname,
-        port: url.port || 443,
-        path: `${url.pathname}${url.search}`,
-        method: "POST",
-        headers: { ...headers, "content-length": Buffer.byteLength(body) },
-        timeout: timeoutMs,
-        lookup: (_hostname, options, callback) => {
-          if (options && typeof options === "object" && "all" in options && options.all) callback(null, [pinned]);
-          else callback(null, pinned.address, pinned.family);
-        },
-      },
-      (response) => {
-        let responseBody = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => {
-          responseBody += chunk;
-          if (Buffer.byteLength(responseBody) > 16_384) request.destroy(new Error("callback_response_too_large"));
-        });
-        response.on("end", () => resolve({ status: response.statusCode ?? 0, body: responseBody }));
-      },
-    );
-    request.on("timeout", () => request.destroy(new Error("callback_timeout")));
-    request.on("error", reject);
-    request.end(body);
-  });
+  let request: ReturnType<typeof httpsRequest> | undefined;
+  let expired = false;
+  return withDeadline(
+    async () => {
+      const records = await resolver(url.hostname);
+      if (expired) throw new Error("callback_timeout");
+      if (!records.length || records.some(({ address }) => !isPublicIp(address)))
+        throw new Error("callback_not_public");
+      const pinned = records[0]!;
+      return new Promise((resolve, reject) => {
+        request = httpsRequest(
+          {
+            protocol: "https:",
+            hostname: url.hostname,
+            port: url.port || 443,
+            path: `${url.pathname}${url.search}`,
+            method: "POST",
+            headers: { ...headers, "content-length": Buffer.byteLength(body) },
+            lookup: (_hostname, options, callback) => {
+              if (options && typeof options === "object" && "all" in options && options.all) callback(null, [pinned]);
+              else callback(null, pinned.address, pinned.family);
+            },
+          },
+          (response) => {
+            let responseBody = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => {
+              responseBody += chunk;
+              if (Buffer.byteLength(responseBody) > 16_384) request?.destroy(new Error("callback_response_too_large"));
+            });
+            response.on("end", () => resolve({ status: response.statusCode ?? 0, body: responseBody }));
+            response.on("error", reject);
+          },
+        );
+        request.on("error", reject);
+        request.end(body);
+      });
+    },
+    timeoutMs,
+    () => {
+      expired = true;
+      request?.destroy(new Error("callback_timeout"));
+    },
+  );
 };
 
 export const signedVerificationChallenge = (secret: string, subscriptionId: string) => {
@@ -253,7 +291,8 @@ export const verifyCallbackChallenge: CallbackVerifier = async (url, secret, sub
   let response: { status: number; body: string };
   try {
     response = await verifiedCallbackRequest(url, verification.body, verification.headers);
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && ["callback_timeout", "callback_not_public"].includes(error.message)) throw error;
     throw new Error("callback_unreachable");
   }
   if (response.status < 200 || response.status >= 300 || !challengeMatches(verification.challenge, response.body))

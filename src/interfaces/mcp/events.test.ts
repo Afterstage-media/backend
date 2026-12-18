@@ -19,6 +19,7 @@ import {
   signedVerificationChallenge,
   subscriptionIdentity,
   verifiedCallbackRequest,
+  withDeadline,
 } from "./events.js";
 
 const responseSchema = z.object({
@@ -235,6 +236,33 @@ test("firma el challenge y rechaza callbacks que resuelven a loopback", async ()
   await assert.rejects(verifiedCallbackRequest("https://localhost:443/callback", "{}", {}), /callback_not_public/);
 });
 
+test("aplica un deadline total y aborta resolución lenta antes de iniciar el request", async () => {
+  let releaseLookup: ((records: Array<{ address: string; family: 4 | 6 }>) => void) | undefined;
+  const started = Date.now();
+  await assert.rejects(
+    verifiedCallbackRequest(
+      "https://receiver.example.test/events",
+      "{}",
+      {},
+      20,
+      () => new Promise((resolve) => (releaseLookup = resolve)),
+    ),
+    /callback_timeout/,
+  );
+  assert.ok(Date.now() - started < 500, "el deadline incluye la fase DNS");
+  let timeoutClosed = false;
+  await assert.rejects(
+    withDeadline(
+      () => new Promise(() => {}),
+      20,
+      () => (timeoutClosed = true),
+    ),
+    /callback_timeout/,
+  );
+  assert.equal(timeoutClosed, true, "el timeout dispara el cierre del request en curso");
+  releaseLookup?.([{ address: "127.0.0.1", family: 4 }]);
+});
+
 test("reclama un envío con lease único y cierra el claim agotado tras una caída", async () => {
   const store = new MemoryMcpOAuthStore();
   let at = new Date("2026-12-18T12:00:00.000Z");
@@ -337,6 +365,7 @@ test("recorre descubrimiento, challenge, borrador, entrega con lease/retry, revi
     assert.equal(
       firstDelivery.reduce((sum, result) => sum + (result.status === "ran" ? result.retried : 0), 0),
       1,
+      JSON.stringify(firstDelivery),
     );
     assert.equal(headersSeen[0]?.["webhook-id"], originalEvent.id);
 
@@ -402,10 +431,21 @@ test("recorre descubrimiento, challenge, borrador, entrega con lease/retry, revi
     assert.ok(staleReplacement);
     fixedNow = new Date(fixedNow.getTime() + 1000);
     const revisionsSent: string[] = [];
+    const claimTimes: string[] = [];
+    const originalClaim = store.claimEventDelivery.bind(store);
+    store.claimEventDelivery = async (id, token, at, lease, max) => {
+      claimTimes.push(at);
+      return originalClaim(id, token, at, lease, max);
+    };
+    let delayedOnce = false;
     const revisionResult = await dispatchPendingMcpEvents(manager.store, store, {
       now: () => fixedNow,
       transport: async (_url, body) => {
         revisionsSent.push(JSON.parse(body).data.revision);
+        if (!delayedOnce) {
+          delayedOnce = true;
+          fixedNow = new Date(fixedNow.getTime() + 35_000);
+        }
         return { status: 204, body: "" };
       },
     });
@@ -417,6 +457,10 @@ test("recorre descubrimiento, challenge, borrador, entrega con lease/retry, revi
     assert.equal(revisionResult.status, "ran");
     if (revisionResult.status !== "ran") throw new Error("dispatcher disabled during test");
     assert.equal(revisionResult.obsolete, 1);
+    assert.ok(
+      claimTimes.some((at, index) => index > 0 && Date.parse(at) - Date.parse(claimTimes[index - 1]!) >= 30_000),
+      "un barrido largo crea el siguiente lease con la hora actual",
+    );
 
     const exhaustedDraft = await manager.store.create(
       contentInputSchema.parse({
@@ -484,6 +528,79 @@ test("recorre descubrimiento, challenge, borrador, entrega con lease/retry, revi
     });
     assert.deepEqual(disabled, { status: "disabled" });
     assert.equal(sendCount, 2);
+  } finally {
+    await client.close();
+    await server.close();
+    delete process.env.MCP_EVENTS_ENABLED;
+  }
+});
+
+test("un barrido lento vuelve a consultar la expiración antes del siguiente claim", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-events-expiry-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const secret = `whsec_${Buffer.alloc(24, 6).toString("base64")}`;
+  const { client, server, store } = await connect(true, "owner-expiry", async () => {}, manager);
+  try {
+    const subscribed = await client.request(
+      request("events/subscribe", {
+        name: "publication.ready_for_review",
+        arguments: {},
+        delivery: { mode: "webhook", url: "https://receiver.example.test/expiry", secret },
+      }),
+      responseSchema,
+    );
+    const subscription = await store.getEventSubscription("owner-expiry", subscribed.id!);
+    assert.ok(subscription);
+    const start = new Date(Date.now() + 1000);
+    await store.putEventSubscription({ ...subscription, expiresAt: new Date(start.getTime() + 15_000).toISOString() });
+
+    for (const [index, title] of ["Fixture expiración A", "Fixture expiración B"].entries()) {
+      const item = await manager.store.create(
+        contentInputSchema.parse({
+          title,
+          status: "draft",
+          channels: ["instagram"],
+          instagramCopy: `Copy ${index}`,
+          socialTemplateId: "fixture-template",
+          socialTemplateVersion: 1,
+          socialTemplateData: { headline: title },
+        }),
+      );
+      await manager.store.update(item.id, {
+        assets: [
+          {
+            id: `expiry-asset-${index}`,
+            url: `https://media.example.test/expiry-${index}.jpg`,
+            localPath: "",
+            mediaType: "image",
+            altText: title,
+            credit: "Fixture",
+          },
+        ],
+        socialRenderedAt: new Date().toISOString(),
+      });
+    }
+
+    let currentTime = start;
+    let claims = 0;
+    let sends = 0;
+    const originalClaim = store.claimEventDelivery.bind(store);
+    store.claimEventDelivery = async (id, token, at, lease, max) => {
+      claims += 1;
+      return originalClaim(id, token, at, lease, max);
+    };
+    const result = await dispatchPendingMcpEvents(manager.store, store, {
+      now: () => currentTime,
+      transport: async () => {
+        sends += 1;
+        currentTime = new Date(start.getTime() + 20_000);
+        return { status: 204, body: "" };
+      },
+    });
+    assert.equal(result.status, "ran");
+    assert.equal(sends, 1);
+    assert.equal(claims, 1, "no inicia un nuevo envío después de expirar la suscripción durante el barrido");
   } finally {
     await client.close();
     await server.close();
