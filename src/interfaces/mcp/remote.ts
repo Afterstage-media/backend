@@ -281,17 +281,21 @@ const carouselOutputSchema = z.object({
   templateId: z.string(),
   templateVersion: z.number().int().positive(),
   images: z.array(
-    z.object({ slide: z.number().int().positive(), url: z.string().url(), altText: z.string(), credit: z.string() }),
+    z
+      .object({ slide: z.number().int().positive(), url: z.string().url(), altText: z.string(), credit: z.string() })
+      .passthrough(),
   ),
   slides: z.array(
-    z.object({
-      slide: z.number().int().positive(),
-      sourceAssetId: z.string(),
-      imageUrl: z.string().url(),
-      text: z.string(),
-      altText: z.string(),
-      credit: z.string(),
-    }),
+    z
+      .object({
+        slide: z.number().int().positive(),
+        sourceAssetId: z.string(),
+        imageUrl: z.string().url(),
+        text: z.string(),
+        altText: z.string(),
+        credit: z.string(),
+      })
+      .passthrough(),
   ),
 });
 const seriesDraftOutputSchema = carouselOutputSchema.extend({ seriesNextRunAt: z.string().nullable() });
@@ -2774,6 +2778,27 @@ export const createRemoteMcpServer = (
       const template = await socialTemplates.get(current.socialTemplateId);
       if (!template) throw new Error("No se encontró la plantilla del borrador");
       const updated = await manager.replaceInstagramCarouselImage(publicationId, slide, { image }, template);
+      return textResult(publicCarousel(updated, actor.userId));
+    },
+  );
+
+  registerTool(
+    "seleccionar_ordenar_medios_instagram",
+    {
+      title: "Seleccionar y ordenar imágenes de Instagram",
+      description:
+        "Reordena o quita imágenes ya adjuntas a un borrador de Instagram y actualiza la vista previa sin crear otra nota ni subir medios. En un carrusel conservá de dos a nueve láminas; un post o historia debe conservar una sola. No cambia créditos, procedencia, derechos ni estado editorial, y no publica ni programa.",
+      inputSchema: {
+        publicationId: z.string().trim().min(1).max(180),
+        assetIds: z.array(z.string().trim().min(1).max(180)).min(1).max(9),
+      },
+      outputSchema: carouselOutputSchema,
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ publicationId, assetIds }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const updated = await manager.selectInstagramPublicationMedia(publicationId, assetIds);
       return textResult(publicCarousel(updated, actor.userId));
     },
   );

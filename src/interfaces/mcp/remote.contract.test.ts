@@ -157,6 +157,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "buscar_fotos_instagram",
         "consultar_borradores",
         "corregir_lamina_instagram",
+        "seleccionar_ordenar_medios_instagram",
         "crear_carrusel_instagram",
         "crear_grafica_tipografica_instagram",
         "crear_pieza_instagram",
@@ -236,6 +237,166 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       assert.equal((tool.annotations as { idempotentHint?: boolean } | undefined)?.idempotentHint, true);
     }
     const template = (await socialTemplates.list({ status: "published", type: "carousel" }))[0]!;
+    const mediaSelectionTool = tools.tools.find((tool) => tool.name === "seleccionar_ordenar_medios_instagram");
+    assert.ok(mediaSelectionTool);
+    assert.deepEqual(((mediaSelectionTool.inputSchema as { required?: string[] }).required ?? []).sort(), [
+      "assetIds",
+      "publicationId",
+    ]);
+    const fixturePhotoRights = (status: "pending" | "approved") => ({
+      sourceUrl: "https://press.example.test/fixture-image",
+      creator: "Prensa de prueba",
+      license: "written permission",
+      licenseVersion: "1",
+      licenseUrl: "https://press.example.test/terms",
+      permissionType: "written_permission" as const,
+      termsUrl: "https://press.example.test/terms",
+      evidenceUrl: "https://press.example.test/permission",
+      evidenceCheckedAt: new Date().toISOString(),
+      allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] as (
+        "instagram" | "commercial" | "adaptation" | "platform_sublicense"
+      )[],
+      subjectContext: "Banda de prueba en festival",
+      contextType: "artist_or_subject" as const,
+      documentaryPhotograph: true,
+      review: { status, ...(status === "approved" ? { reviewedBy: "reviewer-fixture" } : {}) },
+    });
+    const carouselAssets = Array.from({ length: 4 }, (_, index) => ({
+      id: `fixture-render-${index + 1}`,
+      url: `https://afterstage.test/media/fixture-render-${index + 1}.jpg`,
+      mediaType: "image" as const,
+      altText: `Lámina renderizada ${index + 1}`,
+      credit: `Crédito render ${index + 1}`,
+    }));
+    const posterAsset = {
+      id: "fixture-official-poster",
+      url: "https://afterstage.test/media/fixture-official-poster.jpg",
+      mediaType: "image" as const,
+      altText: "Afiche oficial completo del festival de prueba",
+      credit: "Afiche oficial · prensa de prueba",
+      photoRights: fixturePhotoRights("pending"),
+    };
+    const fixtureCarousel = await manager.create({
+      type: "carousel",
+      title: "Carrusel sintético con afiche adjunto",
+      summary: "Fixture de selección y orden de medios.",
+      body: "No representa una nota real.",
+      status: "draft",
+      channels: ["instagram"],
+      instagramCopy: "Caption sintético para probar el contrato.",
+      visualSource: "photograph",
+      socialTemplateId: template.id,
+      socialTemplateVersion: template.templateVersion,
+      assets: [...carouselAssets, posterAsset],
+      socialSlides: carouselAssets.map((asset, index) => ({
+        text: `Texto de prueba ${index + 1}`,
+        source: {
+          ...asset,
+          id: `fixture-source-${index + 1}`,
+          url: `https://press.example.test/source-${index + 1}.jpg`,
+          photoRights: fixturePhotoRights("pending"),
+        },
+      })),
+    });
+    await manager.store.update(fixtureCarousel.id, {
+      socialSlides: fixtureCarousel.socialSlides!.map((slide, index) =>
+        index === 0 ? { ...slide, source: { ...slide.source, photoRights: fixturePhotoRights("approved") } } : slide,
+      ),
+    });
+    const firstPreviewAt = new Date(Date.now() - 60_000).toISOString();
+    await manager.update(fixtureCarousel.id, { socialRenderedAt: firstPreviewAt });
+    const countBeforeMediaSelection = (await manager.store.list()).length;
+    const mediaSelectionArguments = {
+      publicationId: fixtureCarousel.id,
+      assetIds: [posterAsset.id, carouselAssets[0]!.id, carouselAssets[1]!.id],
+    };
+    const selectedMedia = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: mediaSelectionArguments,
+    });
+    assert.equal(selectedMedia.isError, undefined);
+    const selectedMediaResult = selectedMedia.structuredContent as {
+      id: string;
+      status: string;
+      images: Array<{ url: string; altText: string; credit: string }>;
+      slides: Array<{ sourceAssetId: string; text: string; altText: string; credit: string }>;
+    };
+    assert.equal(selectedMediaResult.id, fixtureCarousel.id);
+    assert.equal(selectedMediaResult.status, "draft");
+    assert.deepEqual(
+      selectedMediaResult.images.map(({ url }) => url),
+      [posterAsset.url, carouselAssets[0]!.url, carouselAssets[1]!.url],
+    );
+    assert.equal(selectedMediaResult.images[0]?.credit, posterAsset.credit);
+    assert.deepEqual(
+      selectedMediaResult.slides.map(({ sourceAssetId }) => sourceAssetId),
+      [posterAsset.id, "fixture-source-1", "fixture-source-2"],
+    );
+    assert.equal(selectedMediaResult.slides[0]?.altText, posterAsset.altText);
+    const selectedMediaDocument = await manager.required(fixtureCarousel.id);
+    assert.deepEqual(
+      selectedMediaDocument.assets.map(({ id }) => id),
+      mediaSelectionArguments.assetIds,
+    );
+    assert.deepEqual(
+      selectedMediaDocument.socialSlides?.map(({ source }) => source.id),
+      [posterAsset.id, "fixture-source-1", "fixture-source-2"],
+    );
+    assert.equal(selectedMediaDocument.socialSlides?.[0]?.source.photoRights?.review.status, "pending");
+    assert.equal(selectedMediaDocument.socialSlides?.[1]?.source.photoRights?.review.status, "approved");
+    assert.equal(selectedMediaDocument.socialSlides?.[1]?.source.photoRights?.review.reviewedBy, "reviewer-fixture");
+    assert.ok(Date.parse(selectedMediaDocument.socialRenderedAt!) > Date.parse(firstPreviewAt));
+    assert.equal((await manager.store.list()).length, countBeforeMediaSelection, "edita la misma nota sin duplicarla");
+    const eventsAfterSelection = selectedMediaDocument.publicationEvents?.length;
+    const selectedAgain = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: mediaSelectionArguments,
+    });
+    assert.equal(selectedAgain.isError, undefined);
+    assert.equal((await manager.required(fixtureCarousel.id)).publicationEvents?.length, eventsAfterSelection);
+
+    const noteBeforeRejectedSelection = await manager.required(fixtureCarousel.id);
+    currentAuth = authInfo(["viewer"]);
+    const unauthorizedSelection = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: mediaSelectionArguments,
+    });
+    currentAuth = authInfo(["editor"]);
+    assert.equal(unauthorizedSelection.isError, true, "requiere notes:write y rol editorial");
+    const foreignAsset = await manager.create({
+      title: "Nota sintética dueña de otro medio",
+      body: "Fixture de ownership.",
+      channels: ["instagram"],
+      assets: [{ id: "fixture-foreign-asset", url: "https://afterstage.test/media/foreign.jpg" }],
+    });
+    const foreignSelection = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: { publicationId: fixtureCarousel.id, assetIds: ["fixture-foreign-asset", carouselAssets[1]!.id] },
+    });
+    assert.equal(foreignSelection.isError, true, `no acepta medios de otra nota ${foreignAsset.id}`);
+    const singletonCarouselSelection = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: { publicationId: fixtureCarousel.id, assetIds: [posterAsset.id] },
+    });
+    assert.equal(singletonCarouselSelection.isError, true, "mantiene el mínimo de dos láminas de un carrusel");
+    assert.deepEqual(await manager.required(fixtureCarousel.id), noteBeforeRejectedSelection);
+
+    await manager.update(fixtureCarousel.id, { status: "review" });
+    await manager.update(fixtureCarousel.id, { status: "approved" });
+    const shortSchedule = await manager
+      .update(fixtureCarousel.id, {
+        status: "scheduled",
+        scheduledAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      })
+      .catch((error: unknown) => error);
+    assert.ok(shortSchedule instanceof Error && /una hora/.test(shortSchedule.message));
+    assert.equal((await manager.required(fixtureCarousel.id)).status, "approved");
+    const nonDraftSelection = await client.callTool({
+      name: "seleccionar_ordenar_medios_instagram",
+      arguments: mediaSelectionArguments,
+    });
+    assert.equal(nonDraftSelection.isError, true, "rechaza editar una pieza que ya salió de borrador");
+
     const series = await socialSeries.create({
       slug: "contract-series",
       name: "Serie de prueba",
@@ -387,7 +548,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.equal(notes.isError, undefined);
     const noteResult = notes.structuredContent as { notes: unknown[]; total: number; limit: number };
     assert.equal(Array.isArray(noteResult.notes), true);
-    assert.equal(noteResult.total, 3);
+    assert.equal(noteResult.total, 5);
     const forbiddenRepost = await client.callTool({
       name: "recompartir_nota_instagram",
       arguments: { id: firstNote.id, idempotencyKey: "mcp-repost-1" },
