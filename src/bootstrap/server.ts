@@ -65,7 +65,7 @@ const recentEditorialContent = async () => {
     .filter(
       (item) =>
         item.status === "published" ||
-        (item.updatedAt >= since && ["review", "approved", "scheduled", "publishing"].includes(item.status)),
+        (item.updatedAt >= since && ["draft", "review", "approved", "scheduled", "publishing"].includes(item.status)),
     )
     .map((item) => ({
       title: item.title,
@@ -106,20 +106,17 @@ const timer = setInterval(
       if (
         aiNews &&
         socialTemplates &&
-        isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9) &&
+        (dateKey === "2026-12-20" || isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9)) &&
         !completedFeedSlots.has(dateKey)
       ) {
-        if (weeklyNewsAttemptsDate !== dateKey) {
-          weeklyNewsAttemptsDate = dateKey;
-          weeklyNewsAttempts = 0;
-        }
         const template = await socialTemplates.findBySlug("noticia-musical");
         if (!template || template.outputType !== "post" || template.status !== "published") {
           log("warn", "ai_news_feed_template_unavailable", { correlationId: `editorial-news:${dateKey}` });
           completedFeedSlots.add(dateKey);
         } else {
           const slots = [
-            { time: "09:00", retry: undefined },
+            // One real rollout-day cycle uses the same daily claim and queue.
+            { time: dateKey === "2026-12-20" ? "00:00" : "09:00", retry: undefined },
             { time: "09:15", retry: "0915" as const },
             { time: "14:15", retry: "1415" as const },
           ];
@@ -139,6 +136,10 @@ const timer = setInterval(
                 timeZone: "America/Argentina/Buenos_Aires",
               });
               const existing = await manager.store.findByIdempotencyKey(`weekly-news:${dateKey}`);
+              if (existing && !existing.remoteIds.instagram) {
+                const runs = await aiNews.weeklyAutomationStatus();
+                if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;
+              }
               const result = existing
                 ? {
                     ran: false,
@@ -146,49 +147,82 @@ const timer = setInterval(
                     week: dateKey,
                     drafts: [{ id: existing.id, title: existing.title }],
                   }
-                : await aiNews.runWeeklyDrafts(
-                    async (input) => {
-                      imageStatus = input.imageStatus;
-                      const notes = [
-                        "Pieza diaria generada con Gemini para publicación automática en Instagram.",
-                        input.photo
-                          ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
-                          : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
-                        input.suggestedImageUrl
-                          ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl
-                          : "",
-                        input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ");
-                      if (input.photo) {
-                        const post = await manager.prepareEditorialPressGraphic(
-                          template,
-                          {
-                            title: input.title,
-                            summary: input.summary,
-                            body: input.body,
-                            instagramCopy: input.instagramCopy,
-                            tags: input.tags,
-                            source: input.source,
-                            sourceLabel: input.sourceLabel,
-                            notes,
-                            idempotencyKey: input.idempotencyKey,
-                            carouselSlides: input.carouselSlides,
-                          },
-                          input.photo,
-                          input.additionalPhotos,
-                        );
-                        return { id: post.id, title: post.title };
-                      }
-                      throw new Error("La noticia diaria necesita un original de prensa elegible");
-                    },
-                    `editorial-news:${dateKey}`,
-                    new Date(),
-                    recentEditorialContent,
-                    slot.retry,
-                  );
-              const note = result.drafts[0];
+                : await aiNews
+                    .runWeeklyDrafts(
+                      async (input) => {
+                        imageStatus = input.imageStatus;
+                        const notes = [
+                          "Pieza diaria generada con Gemini para publicación automática en Instagram.",
+                          input.photo
+                            ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
+                            : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                          input.suggestedImageUrl
+                            ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl
+                            : "",
+                          input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ");
+                        if (input.photo) {
+                          const post = await manager.prepareEditorialPressGraphic(
+                            template,
+                            {
+                              title: input.title,
+                              summary: input.summary,
+                              body: input.body,
+                              instagramCopy: input.instagramCopy,
+                              tags: input.tags,
+                              source: input.source,
+                              sourceLabel: input.sourceLabel,
+                              notes,
+                              idempotencyKey: input.idempotencyKey,
+                              carouselSlides: input.carouselSlides,
+                            },
+                            input.photo,
+                            input.additionalPhotos,
+                          );
+                          return { id: post.id, title: post.title };
+                        }
+                        if (input.originalEditorial) {
+                          const post = await manager.prepareEditorialGraphic(
+                            template,
+                            {
+                              title: input.title,
+                              summary: input.summary,
+                              instagramCopy: input.instagramCopy,
+                              source: input.source,
+                              tags: [...input.tags, "editorial-original"],
+                              notes: "Gráfica editorial original con datos de las fuentes registradas.",
+                              idempotencyKey: input.idempotencyKey,
+                            },
+                            [
+                              { eyebrow: "EL DATO", title: input.title, body: input.summary },
+                              ...input.carouselSlides.map((slide) => ({ eyebrow: "CONTEXTO", ...slide })),
+                            ],
+                            "jpeg",
+                          );
+                          return { id: post.id, title: post.title };
+                        }
+                        throw new Error("La noticia diaria necesita un formato editorial válido");
+                      },
+                      `editorial-news:${dateKey}`,
+                      new Date(),
+                      recentEditorialContent,
+                      slot.retry,
+                    )
+                    .catch((error: unknown) => {
+                      log("warn", "ai_news_source_cycle_failed", {
+                        correlationId: `editorial-news:${dateKey}`,
+                        errorType: error instanceof Error ? error.name : "UnknownError",
+                      });
+                      return { ran: false, reason: "source-cycle-failed", week: dateKey, drafts: [] };
+                    });
+              if (!result.drafts.length && result.reason === "already-claimed") {
+                const runs = await aiNews.weeklyAutomationStatus();
+                if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;
+              }
+              const reserve = result.drafts.length ? undefined : await manager.prepareDailyReserve(template, dateKey);
+              const note = result.drafts[0] ?? reserve;
               if (note) {
                 const published = await manager.publishDailyEditorial(note.id, dateKey);
                 log("info", "ai_news_daily_publication", {

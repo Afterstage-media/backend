@@ -1,4 +1,10 @@
 import sharp from "sharp";
+import {
+  isPreparationOnlyStory,
+  validEditorialReserve,
+  chooseEditorialReserve,
+  reserveCaption,
+} from "./editorial-reserve.js";
 import { analyzeInstagramGrowth, instagramObservationPriority } from "./instagram-growth.js";
 import { createHash, createHmac } from "node:crypto";
 import path from "node:path";
@@ -414,6 +420,8 @@ export class ContentManager {
           socialTemplateData: renderData,
         }),
       ));
+    if (draft.title !== copy.title || JSON.stringify(draft.socialTemplateData ?? {}) !== JSON.stringify(renderData))
+      throw new ContentIdempotentOperationError("conflict");
     if (draft.status !== "draft" || draft.assets.length) return draft;
     const layout = slides.map(({ eyebrow }, index) => {
       const titleField = `headline${index}`;
@@ -547,6 +555,8 @@ export class ContentManager {
           socialTemplateData: editorialData,
         }),
       ));
+    if (draft.title !== copy.title || JSON.stringify(draft.socialTemplateData ?? {}) !== JSON.stringify(editorialData))
+      throw new ContentIdempotentOperationError("conflict");
     if (draft.status !== "draft" || draft.assets.length) return draft;
     const renderedPhotos = await Promise.all(
       sourcePhotos.map(async (sourcePhoto) => ({
@@ -586,17 +596,37 @@ export class ContentManager {
       draft,
       slideData,
     );
-    const rendered = [
-      renderedPhotos[0]!,
-      ...(await Promise.all(
-        graphics.map(async (image, index) => ({
-          ...image,
-          buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
-          altText: `${contextSlides[index]!.title}. ${contextSlides[index]!.body}`,
-        })),
-      )),
-      ...renderedPhotos.slice(1),
-    ];
+    const gridIndex = sourcePhotos.findIndex(
+      (image, index) => index > 0 && /(?:grilla|lineup|cartel) oficial/i.test(image.altText),
+    );
+    const graphicImages = await Promise.all(
+      graphics.map(async (image, index) => ({
+        ...image,
+        buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
+        altText: `${contextSlides[index]!.title}. ${contextSlides[index]!.body}`,
+      })),
+    );
+    const orderedPhotos = renderedPhotos.map((image, index) => ({ image, index }));
+    const ordered =
+      gridIndex > 0
+        ? [
+            orderedPhotos[0]!,
+            orderedPhotos[gridIndex]!,
+            ...orderedPhotos.slice(1).filter(({ index }) => index !== gridIndex),
+          ]
+        : orderedPhotos;
+    const rendered =
+      gridIndex > 0
+        ? [
+            ...ordered.slice(0, 2).map(({ image }) => image),
+            ...graphicImages,
+            ...ordered.slice(2).map(({ image }) => image),
+          ]
+        : [ordered[0]!.image, ...graphicImages, ...ordered.slice(1).map(({ image }) => image)];
+    const photoPositions = new Map<number, number>();
+    ordered.forEach(({ index }, position) => {
+      photoPositions.set(index, position < (gridIndex > 0 ? 2 : 1) ? position : position + graphicImages.length);
+    });
     const assets = await this.persistCarouselImages(draft.id, rendered, "jpeg");
     const prefixedAssets = assets.map((asset) => ({
       ...asset,
@@ -606,7 +636,7 @@ export class ContentManager {
       assets: prefixedAssets,
       socialSlides: renderedPhotos.map((sourcePhoto, index) => ({
         text: sourcePhoto.altText,
-        source: prefixedAssets[index === 0 ? 0 : graphics.length + index]!,
+        source: prefixedAssets[photoPositions.get(index)!]!,
       })),
       photographer: photo.credit,
       visualSource: "photograph",
@@ -1604,6 +1634,41 @@ export class ContentManager {
     return this.publishContent(id, dryRun, false);
   }
 
+  /** Reserve guides are original editorial work with an explicit validity window. */
+  async prepareDailyReserve(template: SocialTemplate, day: string): Promise<ContentItem | undefined> {
+    const existing = await this.store.findByIdempotencyKey(`weekly-news:${day}`);
+    if (existing) return existing;
+    const cutoff = new Date(day + "T12:00:00Z");
+    cutoff.setUTCDate(cutoff.getUTCDate() - 30);
+    const cutoffDay = cutoff.toISOString().slice(0, 10);
+    const used = new Set(
+      (await this.store.list()).flatMap((item) => {
+        const date = item.idempotencyKey?.match(/^weekly-news:(\d{4}-\d{2}-\d{2})$/)?.[1];
+        if (!date || date < cutoffDay || date > day) return [];
+        return item.tags.filter((tag) => tag.startsWith("reserva:")).map((tag) => tag.slice(8));
+      }),
+    );
+    const entry = chooseEditorialReserve(day, used);
+    if (!entry) return undefined;
+    return this.prepareEditorialGraphic(
+      template,
+      {
+        title: entry.title,
+        summary: entry.summary,
+        instagramCopy: reserveCaption(entry),
+        source: `Afterstage · guía editorial original · vigencia ${entry.validFrom} a ${entry.validThrough}`,
+        notes: "Guía editorial original de Afterstage. Reserva vigente para publicación diaria.",
+        tags: ["música", "automatización diaria", "editorial-original", `reserva:${entry.id}`],
+        idempotencyKey: `weekly-news:${day}`,
+      },
+      [
+        { eyebrow: "GUÍA AFTERSTAGE", title: entry.title, body: entry.summary },
+        ...entry.slides.map((slide) => ({ eyebrow: "GUÍA AFTERSTAGE", ...slide })),
+      ],
+      "jpeg",
+    );
+  }
+
   /** Publish only the server-generated daily editorial item with documented image permissions. */
   async publishDailyEditorial(id: string, day: string): Promise<ContentItem> {
     let item = await this.required(id);
@@ -1611,30 +1676,48 @@ export class ContentManager {
       item.idempotencyKey !== `weekly-news:${day}` ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
-      item.visualSource !== "photograph" ||
       item.requiresRealPhoto ||
       !item.socialRenderedAt ||
       item.assets.length < 3 ||
-      !item.instagramCopy.trim()
+      !item.instagramCopy.trim() ||
+      isPreparationOnlyStory(item.title) ||
+      item.id === "5edfebea-7d54-440a-8189-12f36f5974d7"
     ) {
       throw new Error("La pieza diaria no tiene procedencia o composición editorial válida");
     }
-    const originals = (item.socialSlides ?? []).map((slide) => slide.source);
-    if (
-      !originals.length ||
-      originals.some((asset) => {
-        const rights = asset.photoRights;
-        return (
-          !asset.credit.trim() ||
-          !rights?.evidenceUrl ||
-          !rights.termsUrl ||
-          ["instagram", "commercial", "adaptation", "platform_sublicense"].some(
-            (use) => !rights.allowedUses.includes(use as (typeof rights.allowedUses)[number]),
-          )
-        );
-      })
-    )
-      throw new Error("La pieza diaria necesita permisos documentados para sus imágenes originales");
+    if (item.visualSource === "brand_graphic") {
+      const data = item.socialTemplateData ?? {};
+      const slides = Object.keys(data).filter((key) => /^headline\d+$/.test(key));
+      const reserveId = item.tags.find((tag) => tag.startsWith("reserva:"))?.slice(8);
+      const validReserve =
+        reserveId && validEditorialReserve(day).some((entry) => entry.id === reserveId && entry.title === item.title);
+      const hasSource = /https:\/\//i.test(item.source);
+      if (
+        !item.tags.includes("editorial-original") ||
+        (!validReserve && !hasSource) ||
+        slides.length < 3 ||
+        slides.some((key) => (data[key.replace("headline", "body")] ?? "").trim().length < 20)
+      ) {
+        throw new Error("La gráfica original necesita contenido editorial útil y procedencia vigente");
+      }
+    } else if (item.visualSource === "photograph") {
+      const originals = (item.socialSlides ?? []).map((slide) => slide.source);
+      if (
+        !originals.length ||
+        originals.some((asset) => {
+          const rights = asset.photoRights;
+          return (
+            !asset.credit.trim() ||
+            !rights?.evidenceUrl ||
+            !rights.termsUrl ||
+            ["instagram", "commercial", "adaptation", "platform_sublicense"].some(
+              (use) => !rights.allowedUses.includes(use as (typeof rights.allowedUses)[number]),
+            )
+          );
+        })
+      )
+        throw new Error("La pieza diaria necesita permisos documentados para sus imágenes originales");
+    } else throw new Error("La pieza diaria necesita una gráfica original o material de prensa autorizado");
     if (
       item.status === "published" ||
       item.status === "publishing" ||
