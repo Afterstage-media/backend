@@ -991,10 +991,16 @@ test("noticias e historias editoriales generan JPEG reales en borrador, sin publ
 test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derechos y ALT", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-carousel-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
+  let publications = 0;
   const manager = new ContentManager(
     new ContentStore(directory),
     {} as AiWriter,
-    { publish: async () => assert.fail("La fixture no debe publicar") } as unknown as MetaPublisher,
+    {
+      publish: async () => {
+        publications++;
+        return { instagram: "fixture-daily-media" };
+      },
+    } as unknown as MetaPublisher,
     new MediaAssetStore(directory, "https://afterstage.test"),
   );
   const templates = new MemorySocialTemplateStore();
@@ -1011,7 +1017,9 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
     permissionType: "written_permission" as const,
     evidenceUrl: "https://label.example/press-release",
     evidenceCheckedAt: new Date().toISOString(),
-    allowedUses: ["instagram", "commercial"] as Array<"instagram" | "commercial">,
+    allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] as Array<
+      "instagram" | "commercial" | "adaptation" | "platform_sublicense"
+    >,
     subjectContext: "Artista de prueba y lanzamiento musical",
     contextType: "artist_or_subject" as const,
     documentaryPhotograph: true,
@@ -1046,7 +1054,7 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
       tags: ["música"],
       source: "https://label.example/news",
       sourceLabel: "Sello de prueba",
-      idempotencyKey: "editorial-carousel-fixture",
+      idempotencyKey: "weekly-news:2026-12-20",
       notes: "Borrador para revisión.",
       carouselSlides: [
         { title: "La fecha", body: "El lanzamiento está previsto para marzo." },
@@ -1069,8 +1077,9 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
   assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
   assert.equal(carousel.assets[0]!.photoRights?.review.status, "pending");
-  assert.match(carousel.assets[1]!.altText, /otra toma de la sesión/);
-  assert.equal(carousel.assets[1]!.photoRights?.review.status, "pending");
+  assert.match(carousel.assets[1]!.altText, /La fecha/);
+  assert.match(carousel.assets[3]!.altText, /otra toma de la sesión/);
+  assert.equal(carousel.assets[3]!.photoRights?.review.status, "pending");
   assert.equal(carousel.socialSlides?.length, 2);
   assert.deepEqual(await new MetaPublisher().publish(carousel, true), { instagram: `dry-run-${carousel.id}` });
   for (const asset of carousel.assets) {
@@ -1089,7 +1098,7 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
       tags: ["música"],
       source: "https://label.example/news",
       sourceLabel: "Sello de prueba",
-      idempotencyKey: "editorial-carousel-fixture",
+      idempotencyKey: "weekly-news:2026-12-20",
       notes: "Borrador para revisión.",
       carouselSlides: [
         { title: "La fecha", body: "El lanzamiento está previsto para marzo." },
@@ -1108,6 +1117,12 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   );
   assert.equal(replay.id, carousel.id);
   assert.equal((await manager.required(carousel.id)).assets.length, 4);
+  await assert.rejects(() => manager.publishDailyEditorial(carousel.id, "2026-12-21"), /procedencia/);
+  const published = await manager.publishDailyEditorial(carousel.id, "2026-12-20");
+  assert.equal(published.status, "published");
+  assert.equal(published.remoteIds.instagram, "fixture-daily-media");
+  await manager.publishDailyEditorial(carousel.id, "2026-12-20");
+  assert.equal(publications, 1);
 });
 
 test("un borrador necesita una foto real, pero no una revisión de derechos para publicar", async (context) => {

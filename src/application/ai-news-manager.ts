@@ -371,6 +371,7 @@ export class AiNewsManager {
     correlationId = "",
     now = new Date(),
     recentEditorialContent: () => Promise<EditorialHistory> = async () => [],
+    retrySlot?: "0915" | "1415",
   ) {
     const schedule = argentinaEditorialDate(now);
     // Generate at most one reviewed feed post per Buenos Aires calendar day.
@@ -389,7 +390,8 @@ export class AiNewsManager {
     const weekStart = new Date(dateKey + "T12:00:00Z");
     weekStart.setUTCDate(weekStart.getUTCDate() - ((localWeekday + 6) % 7));
     const weekStartKey = weekStart.toISOString().slice(0, 10);
-    const claim = await this.store.beginWeeklyRun(dateKey);
+    const runKey = retrySlot ? `${dateKey}:feed-${retrySlot}` : dateKey;
+    const claim = await this.store.beginWeeklyRun(runKey);
     if (!claim.claimed) return { ran: false, reason: "already-claimed", week: dateKey, drafts: claim.existing };
     try {
       const history = (await this.store.weeklyRunHistory?.(weekStartKey)) ?? [];
@@ -474,7 +476,7 @@ export class AiNewsManager {
               ...(story.coverage ? { coverage: story.coverage } : {}),
             },
           ];
-          await this.store.saveWeeklyRunProgress!(dateKey, completedNotes);
+          await this.store.saveWeeklyRunProgress!(runKey, completedNotes);
           break;
         } catch (error) {
           if (draftCreated) throw error;
@@ -503,7 +505,7 @@ export class AiNewsManager {
         : rejectionCounts["visual-no-autorizado"]
           ? "no_eligible_visual"
           : "no_eligible_candidate";
-      await this.store.completeWeeklyRun!(dateKey, completedNotes, { outcome, rejectionCounts });
+      await this.store.completeWeeklyRun!(runKey, completedNotes, { outcome, rejectionCounts });
       if (!drafts.length)
         console.info(
           JSON.stringify({
@@ -525,7 +527,7 @@ export class AiNewsManager {
         ...(drafts.length ? {} : { reason: outcome }),
       };
     } catch (error) {
-      await this.store.failWeeklyRun!(dateKey, error instanceof Error ? error.name : "UnknownError");
+      await this.store.failWeeklyRun!(runKey, error instanceof Error ? error.name : "UnknownError");
       throw error;
     }
   }
