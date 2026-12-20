@@ -767,9 +767,9 @@ export const createRemoteMcpServer = (
   registerTool(
     "estado_automatizacion_novedades",
     {
-      title: "Ver la pauta y el estado de los borradores automáticos",
+      title: "Ver la pauta y el estado de la automatización editorial",
       description:
-        "Muestra la pauta de borradores automáticos y la última corrida. Genera un borrador de feed diario y una historia diaria; nunca publica automáticamente.",
+        "Muestra la pauta y la última corrida. El feed diario se publica automáticamente con un original elegible; la historia queda como borrador.",
       inputSchema: {},
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
     },
@@ -778,7 +778,7 @@ export const createRemoteMcpServer = (
       if (!aiNews) aiNewsUnavailable();
       return textResult({
         enabled: true,
-        cadence: "1_feed_draft_daily_plus_1_story_daily",
+        cadence: "1_feed_daily_plus_1_story_draft_daily",
         day: "daily",
         time: "09:00",
         feedDraftsPerDay: 1,
@@ -788,8 +788,10 @@ export const createRemoteMcpServer = (
         dailyStoryDrafts: 1,
         storyTime: "09:30",
         timeZone: "America/Argentina/Buenos_Aires",
-        action: "create_review_drafts_only",
-        autoPublish: false,
+        action: "publish_feed_and_create_story_draft",
+        autoPublish: true,
+        feedRetryTimes: ["09:15", "14:15"],
+        feedRequiresEligibleVisual: true,
         lastRun: splitEditorialAutomationRuns((await aiNews!.weeklyAutomationStatus()) ?? []),
       });
     },
