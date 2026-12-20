@@ -91,6 +91,20 @@ const metaContent = (html: string, wanted: string) => {
   }
   return "";
 };
+/** Only explicitly labelled official grids with their own credit are candidates. */
+export function officialGridImage(html: string): { url: string; credit: string; alt: string } | null {
+  const attribute = (tag: string, name: string) =>
+    new RegExp(`\\s${name}\\s*=\\s*["']([^"']+)["']`, "i").exec(tag)?.[1] ?? "";
+  for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = match[0];
+    const alt = decodeAttribute(attribute(tag, "alt"));
+    if (!/(?:grilla|lineup|cartel) oficial/i.test(alt)) continue;
+    const url = decodeAttribute(attribute(tag, "src"));
+    const credit = decodeAttribute(attribute(tag, "data-credit"));
+    if (url && credit) return { url, credit, alt };
+  }
+  return null;
+}
 const readBounded = async (response: Response, maxBytes: number) => {
   if (!response.body) throw new Error("La respuesta no tiene contenido");
   const reader = response.body.getReader();
@@ -353,6 +367,62 @@ export async function discoverEditorialPressVisual(
           credit,
           photoRights,
         });
+      }
+      if (photos.length === 1 && czRelease(pageUrl)) {
+        const grid = officialGridImage(html);
+        if (grid) {
+          try {
+            const url = new URL(grid.url, pageUrl);
+            if (
+              parseDomainSet(policy.imageHosts).has(url.hostname.toLowerCase()) &&
+              url.href !== imageUrl &&
+              policy.allowedUses.includes("adaptation")
+            ) {
+              await verifyPublicUrl(url.href);
+              const response = await fetcher(url.href, {
+                headers: {
+                  "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)",
+                  Accept: "image/jpeg,image/png,image/webp",
+                },
+                redirect: "error",
+                signal: AbortSignal.timeout(10_000),
+              });
+              const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.toLowerCase();
+              if (
+                response.ok &&
+                ["image/jpeg", "image/png", "image/webp"].includes(mime) &&
+                Number(response.headers.get("content-length") ?? 0) <= 8 * 1024 * 1024
+              ) {
+                const buffer = await readBounded(response, 8 * 1024 * 1024);
+                const meta = await sharp(buffer, { animated: false }).metadata();
+                const digest = createHash("sha256").update(buffer).digest("hex");
+                if (
+                  meta.width &&
+                  meta.height &&
+                  Math.min(meta.width, meta.height) >= 480 &&
+                  (meta.pages ?? 1) === 1 &&
+                  !imageHashes.has(digest)
+                ) {
+                  imageHashes.add(digest);
+                  photos.push({
+                    buffer,
+                    sourcePageUrl: pageUrl.href,
+                    imageUrl: url.href,
+                    altText: grid.alt.slice(0, 500),
+                    credit: grid.credit,
+                    photoRights: photoRightsSchema.parse({
+                      ...photoRights,
+                      sourceUrl: url.href,
+                      creator: grid.credit.slice(0, 180),
+                    }),
+                  });
+                }
+              }
+            }
+          } catch {
+            /* Keep the verified cover when the grid is unavailable. */
+          }
+        }
       }
       if (photos.length >= 2) break;
     } catch {

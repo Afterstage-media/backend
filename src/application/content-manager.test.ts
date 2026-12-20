@@ -1040,7 +1040,7 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
     buffer: secondImage,
     imageUrl: "https://label.example/images/artist-stage.jpg",
     sourcePageUrl: "https://label.example/second-release",
-    altText: "La banda durante otra toma de la sesión oficial.",
+    altText: "Grilla oficial del festival.",
     credit: "Foto de prensa de prueba 2",
     photoRights: secondPhotoRights,
   };
@@ -1077,9 +1077,9 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
   assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
   assert.equal(carousel.assets[0]!.photoRights?.review.status, "pending");
-  assert.match(carousel.assets[1]!.altText, /La fecha/);
-  assert.match(carousel.assets[3]!.altText, /otra toma de la sesión/);
-  assert.equal(carousel.assets[3]!.photoRights?.review.status, "pending");
+  assert.match(carousel.assets[1]!.altText, /Grilla oficial/);
+  assert.match(carousel.assets[2]!.altText, /La fecha/);
+  assert.equal(carousel.assets[1]!.photoRights?.review.status, "pending");
   assert.equal(carousel.socialSlides?.length, 2);
   assert.deepEqual(await new MetaPublisher().publish(carousel, true), { instagram: `dry-run-${carousel.id}` });
   for (const asset of carousel.assets) {
@@ -1194,4 +1194,38 @@ test("un borrador necesita una foto real, pero no una revisión de derechos para
   assert.equal(attached.socialSlides?.length, 1);
   await manager.update(draft.id, { status: "approved" });
   assert.equal((await manager.publish(draft.id)).status, "published");
+});
+
+test("la reserva original vigente publica una sola vez y no reutiliza guías", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-reserve-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        calls++;
+        return { instagram: "fixture-reserve-media" };
+      },
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical");
+  assert.ok(template);
+  assert.equal(await manager.prepareDailyReserve(template, "2027-04-01"), undefined);
+  const first = await manager.prepareDailyReserve(template, "2026-12-20");
+  assert.ok(first);
+  assert.equal(first.visualSource, "brand_graphic");
+  assert.ok(first.assets.length >= 3);
+  assert.equal((await manager.prepareDailyReserve(template, "2026-12-20"))?.id, first.id);
+  const published = await manager.publishDailyEditorial(first.id, "2026-12-20");
+  assert.equal(published.remoteIds.instagram, "fixture-reserve-media");
+  await manager.publishDailyEditorial(first.id, "2026-12-20");
+  assert.equal(calls, 1);
+  const next = await manager.prepareDailyReserve(template, "2026-12-21");
+  assert.ok(next);
+  assert.notEqual(next.title, first.title);
 });

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPreparationOnlyStory } from "./editorial-reserve.js";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
@@ -351,6 +352,32 @@ export class AiNewsManager {
   weeklyAutomationStatus() {
     return this.store.weeklyRunStatus?.() ?? Promise.resolve(null);
   }
+  /** Share the native daily claim with an explicitly requested desk selection. */
+  async claimDailySelection<T extends { id: string; title: string }>(
+    day: string,
+    create: () => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.store.beginWeeklyRun ||
+      !this.store.saveWeeklyRunProgress ||
+      !this.store.completeWeeklyRun ||
+      !this.store.failWeeklyRun
+    )
+      throw new Error("La cola diaria persistente no está disponible");
+    const claim = await this.store.beginWeeklyRun(day);
+    if (!claim.claimed) throw new Error("El cupo diario ya está reservado por la cola editorial");
+    try {
+      const item = await create();
+      const notes = [{ id: item.id, title: item.title, index: 0 }];
+      await this.store.saveWeeklyRunProgress(day, notes);
+      await this.store.completeWeeklyRun(day, notes, { outcome: "draft_created", rejectionCounts: {} });
+      return item;
+    } catch (error) {
+      await this.store.failWeeklyRun(day, error instanceof Error ? error.name : "UnknownError");
+      throw error;
+    }
+  }
+
   async runWeeklyDrafts(
     createDraft: (input: {
       title: string;
@@ -367,6 +394,7 @@ export class AiNewsManager {
       imageStatus: "press-image-attached-rights-pending" | "awaiting-cleared-press-image";
       idempotencyKey: string;
       carouselSlides: Array<{ title: string; body: string }>;
+      originalEditorial?: boolean;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
     now = new Date(),
@@ -404,7 +432,9 @@ export class AiNewsManager {
         rejectionCounts["ranking-no-verificado"] = digest.stories.length || 1;
       } else {
         for (const story of digest.stories) {
-          if (!story.items.some(hasReportingDetail)) {
+          if (story.items.some((item) => isPreparationOnlyStory(item.title))) {
+            rejectionCounts["solo-preparacion"] = (rejectionCounts["solo-preparacion"] ?? 0) + 1;
+          } else if (!story.items.some(hasReportingDetail)) {
             rejectionCounts["evidencia-insuficiente"] = (rejectionCounts["evidencia-insuficiente"] ?? 0) + 1;
           } else if (story.items.some((item) => coveredByPrior(item, priorNotes))) {
             rejectionCounts["duplicado-reciente"] = (rejectionCounts["duplicado-reciente"] ?? 0) + 1;
@@ -416,6 +446,8 @@ export class AiNewsManager {
       }
       const drafts: Array<{ id: string; title: string }> = [];
       let completedNotes: EditorialRunNote[] = [];
+      let originalFallback:
+        { input: Parameters<typeof createDraft>[0]; items: ScrapedItem[]; coverage?: EditorialLane } | undefined;
       for (const [candidateIndex, story] of eligible.slice(0, 5).entries()) {
         const freshItems = story.items;
         let draftCreated = false;
@@ -431,22 +463,16 @@ export class AiNewsManager {
             });
           const { sourceLabel, sources } = summarizeEditorialSources(freshItems);
           const visual = await this.discoverPressVisual(freshItems, copy.articleTitle);
-          if (!visual.photo) {
-            rejectionCounts["visual-no-autorizado"] = (rejectionCounts["visual-no-autorizado"] ?? 0) + 1;
-            console.warn(
-              JSON.stringify({
-                at: new Date().toISOString(),
-                level: "warn",
-                service: "afterstage-social-manager",
-                event: "ai_news_daily_candidate_rejected",
-                correlationId,
-                candidateIndex,
-                reason: "visual-no-autorizado",
-              }),
-            );
-            continue;
-          }
-          const note = await createDraft({
+          const photo =
+            visual.photo &&
+            [visual.photo, ...(visual.additionalPhotos ?? [])].every((image) =>
+              ["instagram", "commercial", "adaptation", "platform_sublicense"].every((use) =>
+                image.photoRights.allowedUses.includes(use as (typeof image.photoRights.allowedUses)[number]),
+              ),
+            )
+              ? visual.photo
+              : null;
+          const input: Parameters<typeof createDraft>[0] = {
             title: copy.articleTitle,
             summary: copy.articleSummary,
             body: copy.articleBody,
@@ -456,11 +482,35 @@ export class AiNewsManager {
             tags: ["música", "automatización diaria"],
             source: sources,
             sourceLabel,
-            ...visual,
-            imageStatus: visual.photo ? "press-image-attached-rights-pending" : "awaiting-cleared-press-image",
+            pressKitUrl: visual.pressKitUrl,
+            suggestedImageUrl: visual.suggestedImageUrl,
+            additionalPhotos: photo ? visual.additionalPhotos : undefined,
+            photo,
+            ...(photo ? {} : { additionalPhotos: undefined, originalEditorial: true }),
+            imageStatus: photo ? "press-image-attached-rights-pending" : "awaiting-cleared-press-image",
             idempotencyKey: `weekly-news:${dateKey}`,
             carouselSlides: copy.carouselSlides,
-          });
+          };
+          if (!photo) {
+            rejectionCounts["visual-no-autorizado"] = (rejectionCounts["visual-no-autorizado"] ?? 0) + 1;
+            if (
+              !originalFallback &&
+              copy.articleSummary.trim().length >= 20 &&
+              copy.instagramPost.trim().length >= 20 &&
+              freshItems.some((item) => {
+                try {
+                  return new URL(item.url).hostname !== "news.google.com";
+                } catch {
+                  return false;
+                }
+              }) &&
+              copy.carouselSlides.every((slide) => slide.body.trim().length >= 20)
+            ) {
+              originalFallback = { input, items: freshItems, coverage: story.coverage };
+            }
+            continue;
+          }
+          const note = await createDraft(input);
           draftCreated = true;
           drafts.push(note);
           completedNotes = [
@@ -499,6 +549,23 @@ export class AiNewsManager {
             }),
           );
         }
+      }
+      if (!drafts.length && originalFallback) {
+        const note = await createDraft(originalFallback.input);
+        drafts.push(note);
+        completedNotes = [
+          {
+            ...note,
+            index: 0,
+            summary: originalFallback.items
+              .map((item) => item.summary)
+              .join(" ")
+              .slice(0, 1000),
+            sourceUrls: originalFallback.items.map((item) => item.url),
+            ...(originalFallback.coverage ? { coverage: originalFallback.coverage } : {}),
+          },
+        ];
+        await this.store.saveWeeklyRunProgress!(runKey, completedNotes);
       }
       const outcome = drafts.length
         ? "draft_created"

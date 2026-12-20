@@ -1,3 +1,5 @@
+import { argentinaEditorialDate } from "../../application/ai-news-manager.js";
+import { isPreparationOnlyStory } from "../../application/editorial-reserve.js";
 import { instagramPhotoRightsReadiness } from "../../application/content-manager.js";
 import cors from "cors";
 import { createHash, createHmac } from "node:crypto";
@@ -820,11 +822,15 @@ export const createRemoteMcpServer = (
     {
       title: "Generar y guardar un borrador de Instagram a partir del radar",
       description:
-        "Recibe los itemIds de una sola historia de buscar_novedades_semana, prepara un copy con Gemini y guarda un post como borrador para revisión. Si no hay foto de prensa utilizable, deja el visual pendiente. Si no hay hechos más allá del titular, no inventa un borrador. Nunca programa ni publica.",
+        "Recibe los itemIds de una sola historia y guarda un borrador con Gemini. Con dailyDelivery reserva el cupo diario compartido con el planificador, que podrá publicarlo. Sin esa opción queda para revisión. Nunca publica directamente.",
       inputSchema: {
         query: z.string().trim().min(1).max(180),
         itemIds: z.array(z.string().uuid()).min(1).max(10),
         instructions: z.string().max(2000).optional(),
+        dailyDelivery: z
+          .boolean()
+          .optional()
+          .describe("Reservar el único cupo diario compartido con el planificador. Guarda un borrador para esa cola."),
       },
       outputSchema: z.object({
         id: z.string(),
@@ -838,15 +844,17 @@ export const createRemoteMcpServer = (
       annotations: { destructiveHint: false, idempotentHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
     },
-    async ({ query, itemIds, instructions }, extra) => {
+    async ({ query, itemIds, instructions, dailyDelivery }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
       if (!aiNews) aiNewsUnavailable();
       const ids = [...new Set(itemIds)].sort();
-      const key =
-        "mcp-editorial-news:" +
-        createHash("sha256")
-          .update(JSON.stringify([actor.userId, ids]))
-          .digest("hex");
+      const day = argentinaEditorialDate(new Date()).date;
+      const key = dailyDelivery
+        ? `weekly-news:${day}`
+        : "mcp-editorial-news:" +
+          createHash("sha256")
+            .update(JSON.stringify([actor.userId, ids]))
+            .digest("hex");
       const response = (item: ContentItem, reused: boolean) =>
         textResult({
           id: item.id,
@@ -863,75 +871,120 @@ export const createRemoteMcpServer = (
         });
       const existing = await manager.store.findByIdempotencyKey(key);
       if (existing) return response(existing, true);
-      const news = await aiNews!.prepareSelectedFeedDraft(query, ids, instructions);
-      const notes = [
-        "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.",
-        news.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + news.suggestedImageUrl : "",
-        news.pressKitUrl ? "Material de prensa original: " + news.pressKitUrl : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const template = await templates.findBySlug("noticia-musical");
-      const values: Record<string, string> = {
-        headline: news.title,
-        summary: news.summary,
-        context: news.summary,
-        source: news.sourceLabel,
-      };
-      const compatibleTemplate =
-        template?.status === "published" &&
-        template.channels.includes("instagram") &&
-        Boolean(values[template.slides[0]?.titleField ?? "headline"]) &&
-        template.fields.every(
-          (field) =>
-            (values[field.key]?.length ?? 0) <= field.maxLength && (!field.required || Boolean(values[field.key])),
-        );
-      const post =
-        template && compatibleTemplate && news.photo
-          ? await manager.prepareEditorialPressGraphic(
-              template,
-              { ...news, idempotencyKey: key, notes },
-              news.photo,
-              news.additionalPhotos,
-            )
-          : template && compatibleTemplate
-            ? await manager.prepareEditorialGraphic(
+      const create = async () => {
+        const news = await aiNews!.prepareSelectedFeedDraft(query, ids, instructions);
+        if (dailyDelivery && isPreparationOnlyStory(news.title))
+          throw new Error("Esta noticia fue solicitada solo para preparar y no entra en la cola diaria");
+        const notes = [
+          "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.",
+          news.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + news.suggestedImageUrl : "",
+          news.pressKitUrl ? "Material de prensa original: " + news.pressKitUrl : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const template = await templates.findBySlug("noticia-musical");
+        const values: Record<string, string> = {
+          headline: news.title,
+          summary: news.summary,
+          context: news.summary,
+          source: news.sourceLabel,
+        };
+        const compatibleTemplate =
+          template?.status === "published" &&
+          template.channels.includes("instagram") &&
+          Boolean(values[template.slides[0]?.titleField ?? "headline"]) &&
+          template.fields.every(
+            (field) =>
+              (values[field.key]?.length ?? 0) <= field.maxLength && (!field.required || Boolean(values[field.key])),
+          );
+        const eligiblePhoto =
+          news.photo &&
+          (!dailyDelivery ||
+            [news.photo, ...(news.additionalPhotos ?? [])].every((image) =>
+              ["instagram", "commercial", "adaptation", "platform_sublicense"].every((use) =>
+                image.photoRights.allowedUses.includes(use as (typeof image.photoRights.allowedUses)[number]),
+              ),
+            ))
+            ? news.photo
+            : null;
+        if (
+          dailyDelivery &&
+          (!compatibleTemplate ||
+            news.summary.trim().length < 20 ||
+            news.instagramCopy.trim().length < 20 ||
+            news.carouselSlides.some((slide) => slide.body.trim().length < 20) ||
+            !/https:\/\//i.test(news.source))
+        ) {
+          throw new Error("La selección diaria necesita una fuente y contenido editorial verificables");
+        }
+        const post =
+          template && compatibleTemplate && eligiblePhoto
+            ? await manager.prepareEditorialPressGraphic(
                 template,
-                {
-                  title: news.title,
-                  summary: news.summary,
-                  instagramCopy: news.instagramCopy,
-                  source: news.source,
-                  tags: [...news.tags, "Foto real pendiente"],
-                  notes:
-                    notes +
-                    " Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
-                  idempotencyKey: key,
-                },
-                news.carouselSlides.map((slide, index) => ({
-                  eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
-                  title: slide.title,
-                  body: slide.body,
-                })),
-                "jpeg",
-                true,
+                { ...news, idempotencyKey: key, notes },
+                eligiblePhoto,
+                news.additionalPhotos,
               )
-            : await manager.create({
-                title: news.title,
-                summary: news.summary,
-                body: news.body,
-                instagramCopy: news.instagramCopy,
-                tags: [...news.tags, "Foto real pendiente"],
-                source: news.source,
-                type: "post",
-                status: "draft",
-                channels: ["instagram"],
-                author: "Afterstage",
-                notes:
-                  notes + " Foto real pendiente. No aprobar ni publicar hasta adjuntar y revisar un original válido.",
-                requiresRealPhoto: true,
-                idempotencyKey: key,
-              });
+            : template && compatibleTemplate && dailyDelivery
+              ? await manager.prepareEditorialGraphic(
+                  template,
+                  {
+                    title: news.title,
+                    summary: news.summary,
+                    instagramCopy: news.instagramCopy,
+                    source: news.source,
+                    tags: [...news.tags, "automatización diaria", "editorial-original"],
+                    notes: "Gráfica editorial original preparada para la cola diaria compartida.",
+                    idempotencyKey: key,
+                  },
+                  [
+                    { eyebrow: "EL DATO", title: news.title, body: news.summary },
+                    ...news.carouselSlides.map((slide) => ({ eyebrow: "CONTEXTO", ...slide })),
+                  ],
+                  "jpeg",
+                )
+              : template && compatibleTemplate
+                ? await manager.prepareEditorialGraphic(
+                    template,
+                    {
+                      title: news.title,
+                      summary: news.summary,
+                      instagramCopy: news.instagramCopy,
+                      source: news.source,
+                      tags: [...news.tags, "Foto real pendiente"],
+                      notes:
+                        notes +
+                        " Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                      idempotencyKey: key,
+                    },
+                    news.carouselSlides.map((slide, index) => ({
+                      eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
+                      title: slide.title,
+                      body: slide.body,
+                    })),
+                    "jpeg",
+                    true,
+                  )
+                : await manager.create({
+                    title: news.title,
+                    summary: news.summary,
+                    body: news.body,
+                    instagramCopy: news.instagramCopy,
+                    tags: [...news.tags, "Foto real pendiente"],
+                    source: news.source,
+                    type: "post",
+                    status: "draft",
+                    channels: ["instagram"],
+                    author: "Afterstage",
+                    notes:
+                      notes +
+                      " Foto real pendiente. No aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                    requiresRealPhoto: true,
+                    idempotencyKey: key,
+                  });
+        return post;
+      };
+      const post = dailyDelivery ? await aiNews!.claimDailySelection(day, create) : await create();
       return response(post, false);
     },
   );

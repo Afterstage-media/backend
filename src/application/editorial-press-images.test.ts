@@ -237,3 +237,14 @@ test("descarga el original con crédito solo con política explícita y conserva
     "/drive/v3/files/duki-tour-poster-id",
   ]);
 });
+
+test("solo identifica una grilla oficial con crédito explícito", async () => {
+  const { officialGridImage } = await import("./editorial-press-images.js");
+  assert.equal(officialGridImage('<img src="/x.jpg" alt="Grilla oficial">'), null);
+  assert.equal(officialGridImage('<img src="/x.jpg" alt="Foto del show" data-credit="Autor">'), null);
+  assert.deepEqual(officialGridImage('<img src="/grid.jpg" alt="Grilla oficial" data-credit="Sello">'), {
+    url: "/grid.jpg",
+    credit: "Sello",
+    alt: "Grilla oficial",
+  });
+});

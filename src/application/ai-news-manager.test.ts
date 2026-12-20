@@ -478,7 +478,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
       imageUrl: "https://images.example/bandalos.jpg",
       altText: "Afiche oficial de Bandalos Chinos",
       credit: "Bandalos Chinos",
-      photoRights: {},
+      photoRights: { allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] },
     },
   });
   manager.discoverWeekly = async () => ({
@@ -516,7 +516,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
   assert.equal(drafted, 1);
 });
 
-test("si ningún candidato tiene un visual autorizado, no crea una publicación de relleno", async (context) => {
+test("sin foto autorizada usa una gráfica original con hechos de la fuente", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
   context.after(() =>
@@ -545,9 +545,9 @@ test("si ningún candidato tiene un visual autorizado, no crea una publicación 
   manager.discoverWeekly = async () => ({ rankingMethod: "gemini", stories: [{ items: [item], relevanceScore: 90 }] });
   manager.createPackageFromItems = async () => ({
     articleTitle: "Banda anuncia disco",
-    articleSummary: "Nuevo disco",
+    articleSummary: "La banda confirma un nuevo disco.",
     articleBody: "La banda confirma su disco.",
-    instagramPost: "",
+    instagramPost: "La banda confirma un nuevo disco.",
     hashtags: [],
     carouselSlides: [
       { title: "El lanzamiento", body: "La banda confirmó un nuevo disco." },
@@ -559,17 +559,17 @@ test("si ningún candidato tiene un visual autorizado, no crea una publicación 
     async (input: any) => {
       saved++;
       assert.equal(input.photo, null);
-      assert.equal(input.imageStatus, "awaiting-cleared-press-image");
+      assert.equal(input.originalEditorial, true);
       assert.equal(input.carouselSlides.length, 2);
       return { id: "draft-photo-pending", title: input.title };
     },
     "fixture",
     new Date("2026-12-10T15:00:00Z"),
   );
-  assert.equal(result.drafts.length, 0);
-  assert.equal(result.outcome, "no_eligible_visual");
+  assert.equal(result.drafts.length, 1);
+  assert.equal(result.outcome, "draft_created");
   assert.deepEqual(result.rejectionCounts, { "visual-no-autorizado": 1 });
-  assert.equal(saved, 0);
+  assert.equal(saved, 1);
 });
 
 test("salta una noticia sin visual elegible y usa el siguiente candidato válido", async (context) => {
@@ -621,7 +621,13 @@ test("salta una noticia sin visual elegible y usa el siguiente candidato válido
   manager.discoverPressVisual = async (items: ScrapedItem[]) =>
     items[0]?.id === "blocked"
       ? { photo: null, pressKitUrl: "https://press.example/kit" }
-      : { photo: { sourcePageUrl: ready.url, imageUrl: "https://images.example/official.jpg" } };
+      : {
+          photo: {
+            sourcePageUrl: ready.url,
+            imageUrl: "https://images.example/official.jpg",
+            photoRights: { allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] },
+          },
+        };
   let saved = 0;
   const result = await manager.runWeeklyDrafts(
     async (input: any) => {
@@ -744,5 +750,29 @@ test("rota enfoques comparables, sin reemplazar una noticia fuerte ni reciclar u
       [...history, { title: "Cubierto", sourceUrls: ["https://prensa.example/grilla?utm_source=red"] }],
     ),
     artist,
+  );
+});
+
+test("la mesa y el planificador comparten la reserva diaria persistente", async () => {
+  let claimed = false;
+  let saved = "";
+  const store = Object.assign(new MemoryNewsStore(), {
+    beginWeeklyRun: async () =>
+      claimed ? { claimed: false, existing: [] } : ((claimed = true), { claimed: true, existing: [] }),
+    saveWeeklyRunProgress: async (_day: string, notes: Array<{ id: string }>) => {
+      saved = notes[0]?.id ?? "";
+    },
+    completeWeeklyRun: async () => {},
+    failWeeklyRun: async () => {},
+  });
+  const manager = new AiNewsManager(store);
+  const first = await manager.claimDailySelection("2026-12-20", async () => ({ id: "selected", title: "Noticia" }));
+  assert.equal(first.id, saved);
+  await assert.rejects(
+    () =>
+      manager.claimDailySelection("2026-12-20", async () => {
+        assert.fail("No debe crear otra pieza");
+      }),
+    /reservado/,
   );
 });
