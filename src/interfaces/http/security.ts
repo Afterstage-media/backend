@@ -26,7 +26,23 @@ export type ActiveUser = {
   active?: boolean;
   email?: string;
   sessionVersion?: number;
+  workspaceAccess?: Record<string, { roles: Role[]; permissions: Permission[]; active?: boolean }>;
 };
+// Each deployment serves one workspace and its own database.
+export const workspaceId = (): string => process.env.AFTERSTAGE_WORKSPACE_ID || "afterstage";
+
+export const userForWorkspace = (user: ActiveUser | undefined, workspace = workspaceId()): ActiveUser | undefined => {
+  if (!user || user.active === false) return undefined;
+  if (user.workspaceAccess !== undefined) {
+    if (!user.workspaceAccess || !Object.hasOwn(user.workspaceAccess, workspace)) return undefined;
+    const access = user.workspaceAccess[workspace];
+    if (!access || access.active === false || !Array.isArray(access.roles) || !Array.isArray(access.permissions))
+      return undefined;
+    return { ...user, roles: access.roles, permissions: access.permissions };
+  }
+  return workspace === "afterstage" ? user : undefined;
+};
+
 export type ManagedUser = ActiveUser & {
   username?: string;
   email?: string;
@@ -142,6 +158,7 @@ export const issueAccessToken = (user: ActiveUser): string => {
     roles: user.roles,
     permissions: user.permissions,
     sessionVersion: user.sessionVersion ?? 0,
+    workspace: workspaceId(),
     jti: randomBytes(24).toString("base64url"),
     iat: now,
     exp: now + ttl,
@@ -157,8 +174,10 @@ export const authenticateUser = async (
   password: string,
   directory: UserDirectory | undefined = userDirectory,
 ): Promise<ActiveUser | undefined> => {
-  const user = await directory?.findByIdentifier?.(identifier.trim());
-  if (!user?.passwordHash) {
+  const found = await directory?.findByIdentifier?.(identifier.trim());
+  const user = userForWorkspace(found);
+
+  if (!user || !found?.passwordHash) {
     await derivePassword(
       password,
       "afterstage-login-dummy-salt",
@@ -170,7 +189,7 @@ export const authenticateUser = async (
   }
   let valid = false;
   try {
-    valid = await verifyPassword(password, user.passwordHash);
+    valid = await verifyPassword(password, found.passwordHash);
   } catch {
     valid = false;
   }
@@ -204,6 +223,7 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
       permissions?: unknown;
       sessionVersion?: unknown;
       jti?: unknown;
+      workspace?: unknown;
     };
     if (
       header.alg !== "HS256" ||
@@ -229,11 +249,12 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
     const expectedIssuer = process.env.JWT_ISSUER || "afterstage";
     const expectedAudience = process.env.JWT_AUDIENCE || "afterstage-web";
     if (claims.iss !== expectedIssuer) return undefined;
+    if ((claims.workspace ?? "afterstage") !== workspaceId()) return undefined;
     if (!(claims.aud === expectedAudience || (Array.isArray(claims.aud) && claims.aud.includes(expectedAudience))))
       return undefined;
     let user: ActiveUser | undefined;
     try {
-      user = await userDirectory?.findActiveUser(claims.sub);
+      user = userForWorkspace(await userDirectory?.findActiveUser(claims.sub));
       if (user) {
         if (!userDirectory?.isSessionRevoked && process.env.NODE_ENV === "production")
           throw new SessionVerificationUnavailable();
@@ -317,6 +338,9 @@ export const clearAuthCookie = (response: Response): void => {
   response.setHeader("Set-Cookie", `${authCookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
 };
 
+export const hasAnyRole = (actor: Pick<Actor, "roles">, roles: readonly Role[]): boolean =>
+  actor.roles.some((role) => roles.includes(role));
+
 export const requireRole =
   (...roles: Role[]): RequestHandler =>
   async (request, response, next) => {
@@ -325,7 +349,7 @@ export const requireRole =
       response.status(401).json({ error: "No autorizado" });
       return;
     }
-    if (!actor.roles.some((role) => roles.includes(role))) {
+    if (!hasAnyRole(actor, roles)) {
       response.status(403).json({ error: "Permisos insuficientes" });
       return;
     }

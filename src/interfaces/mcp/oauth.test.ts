@@ -97,7 +97,12 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
   assert.ok(tokens.refresh_token);
 
   const authInfo = await provider.verifyAccessToken(tokens.access_token);
-  assert.deepEqual(authInfo.extra, { userId: user.id, roles: ["editor"], permissions: [] });
+  assert.equal(authInfo.extra?.userId, user.id);
+  assert.deepEqual(authInfo.extra?.roles, ["editor"]);
+  assert.deepEqual(authInfo.extra?.permissions, []);
+  assert.ok(Array.isArray(authInfo.extra?.grantedTools));
+  assert.ok(authInfo.extra.grantedTools.includes("crear_nota"));
+  assert.ok(!authInfo.extra.grantedTools.includes("publicar_nota_instagram"));
   assert.deepEqual(authInfo.scopes, ["notes:read", "notes:write"]);
   const grants = await store.listAccessGrants(user.id);
   assert.equal(grants.length, 1);
