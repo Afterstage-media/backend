@@ -52,7 +52,7 @@ const app = await createApp(
 app.listen(port, () => log("info", "server_started", { port }));
 
 const interval = Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000);
-let weeklyNewsCheckDate = "";
+const completedFeedSlots = new Set<string>();
 let weeklyNewsAttemptsDate = "";
 let weeklyNewsAttempts = 0;
 let dailyNewsStoryCheckDate = "";
@@ -64,7 +64,8 @@ const recentEditorialContent = async () => {
   return (await manager.store.list())
     .filter(
       (item) =>
-        item.updatedAt >= since && ["review", "approved", "scheduled", "publishing", "published"].includes(item.status),
+        item.status === "published" ||
+        (item.updatedAt >= since && ["review", "approved", "scheduled", "publishing"].includes(item.status)),
     )
     .map((item) => ({
       title: item.title,
@@ -106,7 +107,7 @@ const timer = setInterval(
         aiNews &&
         socialTemplates &&
         isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9) &&
-        weeklyNewsCheckDate !== dateKey
+        !completedFeedSlots.has(dateKey)
       ) {
         if (weeklyNewsAttemptsDate !== dateKey) {
           weeklyNewsAttemptsDate = dateKey;
@@ -115,96 +116,115 @@ const timer = setInterval(
         const template = await socialTemplates.findBySlug("noticia-musical");
         if (!template || template.outputType !== "post" || template.status !== "published") {
           log("warn", "ai_news_feed_template_unavailable", { correlationId: `editorial-news:${dateKey}` });
-          weeklyNewsCheckDate = dateKey;
+          completedFeedSlots.add(dateKey);
         } else {
-          let imageStatus = "not-generated";
-          try {
-            log("info", "ai_news_feed_job_started", {
-              correlationId: `editorial-news:${dateKey}`,
-              attempt: weeklyNewsAttempts + 1,
-              timeZone: "America/Argentina/Buenos_Aires",
-            });
-            const result = await aiNews.runWeeklyDrafts(
-              async (input) => {
-                imageStatus = input.imageStatus;
-                const notes = [
-                  "Borrador automático de Gemini. Requiere revisión editorial; no está programado ni publicado.",
-                  input.photo
-                    ? "Imagen de prensa adjunta con crédito y procedencia; autenticidad y derechos siguen pendientes de revisión."
-                    : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
-                  input.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl : "",
-                  input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-                if (input.photo) {
-                  const post = await manager.prepareEditorialPressGraphic(
-                    template,
-                    {
-                      title: input.title,
-                      summary: input.summary,
-                      body: input.body,
-                      instagramCopy: input.instagramCopy,
-                      tags: [...input.tags, "Derechos pendientes de revisión"],
-                      source: input.source,
-                      sourceLabel: input.sourceLabel,
-                      notes,
-                      idempotencyKey: input.idempotencyKey,
-                      carouselSlides: input.carouselSlides,
-                    },
-                    input.photo,
-                    input.additionalPhotos,
-                  );
-                  return { id: post.id, title: post.title };
-                }
-                const pending = await manager.prepareEditorialGraphic(
-                  template,
-                  {
-                    title: input.title,
-                    summary: input.summary,
-                    instagramCopy: input.instagramCopy,
-                    tags: [...input.tags, "Foto real pendiente"],
-                    source: input.source,
-                    notes,
-                    idempotencyKey: input.idempotencyKey,
-                  },
-                  input.carouselSlides.map((slide, index) => ({
-                    eyebrow: index === 0 ? "EL DATO" : "CONTEXTO",
-                    title: slide.title,
-                    body: slide.body,
-                  })),
-                  "jpeg",
-                  true,
-                );
-                return { id: pending.id, title: pending.title };
-              },
-              `editorial-news:${dateKey}`,
-              new Date(),
-              recentEditorialContent,
-            );
-            if (result.ran)
-              log("info", "ai_news_editorial_draft_created", {
+          const slots = [
+            { time: "09:00", retry: undefined },
+            { time: "09:15", retry: "0915" as const },
+            { time: "14:15", retry: "1415" as const },
+          ];
+          const time = argentinaParts(new Date()).time;
+          for (const slot of slots) {
+            const slotKey = `${dateKey}:${slot.time}`;
+            if (time < slot.time || completedFeedSlots.has(slotKey)) continue;
+            if (weeklyNewsAttemptsDate !== slotKey) {
+              weeklyNewsAttemptsDate = slotKey;
+              weeklyNewsAttempts = 0;
+            }
+            let imageStatus = "not-generated";
+            try {
+              log("info", "ai_news_feed_job_started", {
                 correlationId: `editorial-news:${dateKey}`,
-                date: result.week,
-                count: result.drafts.length,
-                imageStatus,
-                outcome: "outcome" in result ? result.outcome : result.reason,
-                rejectedCandidates:
-                  "rejectionCounts" in result
-                    ? Object.values(result.rejectionCounts).reduce<number>((sum, count) => sum + count, 0)
-                    : 0,
+                attempt: weeklyNewsAttempts + 1,
                 timeZone: "America/Argentina/Buenos_Aires",
               });
-            weeklyNewsCheckDate = dateKey;
-          } catch (error) {
-            weeklyNewsAttempts += 1;
-            log("warn", "ai_news_feed_job_failed", {
-              correlationId: `editorial-news:${dateKey}`,
-              attempt: weeklyNewsAttempts,
-              exhausted: weeklyNewsAttempts >= 3,
-              errorType: error instanceof Error ? error.name : "UnknownError",
-            });
-            if (weeklyNewsAttempts >= 3) weeklyNewsCheckDate = dateKey;
+              const existing = await manager.store.findByIdempotencyKey(`weekly-news:${dateKey}`);
+              const result = existing
+                ? {
+                    ran: false,
+                    reason: "existing-daily-item",
+                    week: dateKey,
+                    drafts: [{ id: existing.id, title: existing.title }],
+                  }
+                : await aiNews.runWeeklyDrafts(
+                    async (input) => {
+                      imageStatus = input.imageStatus;
+                      const notes = [
+                        "Pieza diaria generada con Gemini para publicación automática en Instagram.",
+                        input.photo
+                          ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
+                          : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                        input.suggestedImageUrl
+                          ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl
+                          : "",
+                        input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ");
+                      if (input.photo) {
+                        const post = await manager.prepareEditorialPressGraphic(
+                          template,
+                          {
+                            title: input.title,
+                            summary: input.summary,
+                            body: input.body,
+                            instagramCopy: input.instagramCopy,
+                            tags: input.tags,
+                            source: input.source,
+                            sourceLabel: input.sourceLabel,
+                            notes,
+                            idempotencyKey: input.idempotencyKey,
+                            carouselSlides: input.carouselSlides,
+                          },
+                          input.photo,
+                          input.additionalPhotos,
+                        );
+                        return { id: post.id, title: post.title };
+                      }
+                      throw new Error("La noticia diaria necesita un original de prensa elegible");
+                    },
+                    `editorial-news:${dateKey}`,
+                    new Date(),
+                    recentEditorialContent,
+                    slot.retry,
+                  );
+              const note = result.drafts[0];
+              if (note) {
+                const published = await manager.publishDailyEditorial(note.id, dateKey);
+                log("info", "ai_news_daily_publication", {
+                  correlationId: `editorial-news:${dateKey}`,
+                  contentId: published.id,
+                  status: published.status,
+                  mediaId: published.remoteIds.instagram ?? null,
+                });
+                completedFeedSlots.add(dateKey);
+              }
+              completedFeedSlots.add(slotKey);
+              if (result.ran)
+                log("info", "ai_news_editorial_draft_created", {
+                  correlationId: `editorial-news:${dateKey}`,
+                  date: result.week,
+                  count: result.drafts.length,
+                  imageStatus,
+                  outcome: "outcome" in result ? result.outcome : result.reason,
+                  rejectedCandidates:
+                    "rejectionCounts" in result
+                      ? Object.values(result.rejectionCounts).reduce<number>((sum, count) => sum + count, 0)
+                      : 0,
+                  timeZone: "America/Argentina/Buenos_Aires",
+                });
+            } catch (error) {
+              weeklyNewsAttempts += 1;
+              log("warn", "ai_news_feed_job_failed", {
+                correlationId: `editorial-news:${dateKey}`,
+                attempt: weeklyNewsAttempts,
+                exhausted: weeklyNewsAttempts >= 3,
+                errorType: error instanceof Error ? error.name : "UnknownError",
+              });
+              if (weeklyNewsAttempts >= 3) completedFeedSlots.add(slotKey);
+              break;
+            }
+            if (completedFeedSlots.has(dateKey)) break;
           }
         }
       }

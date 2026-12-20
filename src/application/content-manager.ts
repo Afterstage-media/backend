@@ -586,7 +586,7 @@ export class ContentManager {
       slideData,
     );
     const rendered = [
-      ...renderedPhotos,
+      renderedPhotos[0]!,
       ...(await Promise.all(
         graphics.map(async (image, index) => ({
           ...image,
@@ -594,6 +594,7 @@ export class ContentManager {
           altText: `${contextSlides[index]!.title}. ${contextSlides[index]!.body}`,
         })),
       )),
+      ...renderedPhotos.slice(1),
     ];
     const assets = await this.persistCarouselImages(draft.id, rendered, "jpeg");
     const prefixedAssets = assets.map((asset) => ({
@@ -604,7 +605,7 @@ export class ContentManager {
       assets: prefixedAssets,
       socialSlides: renderedPhotos.map((sourcePhoto, index) => ({
         text: sourcePhoto.altText,
-        source: prefixedAssets[index]!,
+        source: prefixedAssets[index === 0 ? 0 : graphics.length + index]!,
       })),
       photographer: photo.credit,
       visualSource: "photograph",
@@ -1600,6 +1601,52 @@ export class ContentManager {
 
   async publish(id: string, dryRun = false): Promise<ContentItem> {
     return this.publishContent(id, dryRun, false);
+  }
+
+  /** Publish only the server-generated daily editorial item with documented image permissions. */
+  async publishDailyEditorial(id: string, day: string): Promise<ContentItem> {
+    let item = await this.required(id);
+    if (
+      item.idempotencyKey !== `weekly-news:${day}` ||
+      item.channels.length !== 1 ||
+      item.channels[0] !== "instagram" ||
+      item.visualSource !== "photograph" ||
+      item.requiresRealPhoto ||
+      !item.socialRenderedAt ||
+      item.assets.length < 3 ||
+      !item.instagramCopy.trim()
+    ) {
+      throw new Error("La pieza diaria no tiene procedencia o composición editorial válida");
+    }
+    const originals = (item.socialSlides ?? []).map((slide) => slide.source);
+    if (
+      !originals.length ||
+      originals.some((asset) => {
+        const rights = asset.photoRights;
+        return (
+          !asset.credit.trim() ||
+          !rights?.evidenceUrl ||
+          !rights.termsUrl ||
+          ["instagram", "commercial", "adaptation", "platform_sublicense"].some(
+            (use) => !rights.allowedUses.includes(use as (typeof rights.allowedUses)[number]),
+          )
+        );
+      })
+    )
+      throw new Error("La pieza diaria necesita permisos documentados para sus imágenes originales");
+    if (
+      item.status === "published" ||
+      item.status === "publishing" ||
+      item.instagramPublicationState === "uncertain" ||
+      item.instagramPublicationState === "attempting" ||
+      item.remoteIds.instagram ||
+      item.publishedMediaId
+    )
+      return item;
+    if (item.status === "draft") item = await this.update(id, { status: "review" });
+    if (item.status === "review") item = await this.update(id, { status: "approved" });
+    if (item.status !== "approved") return item;
+    return this.publish(id);
   }
 
   async publishInstagramOnAdminDecision(id: string): Promise<ContentItem> {
