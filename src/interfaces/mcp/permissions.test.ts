@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createApp } from "../http/app.js";
+import { issueAccessToken, userForWorkspace, type ActiveUser, type UserDirectory } from "../http/security.js";
+import { ContentManager } from "../../application/content-manager.js";
+import { PressManager } from "../../application/press-manager.js";
+import { MemoryMcpOAuthStore, McpOAuthProvider } from "./oauth.js";
+import { canUseTool } from "./policy.js";
+
+test("UI y MCP aplican permisos vigentes por workspace y límites del grant", async (context) => {
+  const previous = {
+    workspace: process.env.AFTERSTAGE_WORKSPACE_ID,
+    url: process.env.PUBLIC_BASE_URL,
+    secret: process.env.JWT_SECRET,
+  };
+  process.env.AFTERSTAGE_WORKSPACE_ID = "workspace-a";
+  process.env.PUBLIC_BASE_URL = "https://afterstage.test";
+  process.env.JWT_SECRET = "isolated-test-secret";
+  context.after(() => {
+    for (const [key, value] of Object.entries({
+      AFTERSTAGE_WORKSPACE_ID: previous.workspace,
+      PUBLIC_BASE_URL: previous.url,
+      JWT_SECRET: previous.secret,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const user: ActiveUser = {
+    id: "synthetic-user",
+    roles: ["admin"],
+    permissions: [],
+    active: true,
+    workspaceAccess: {
+      "workspace-a": { roles: ["editor"], permissions: [] },
+      "workspace-b": { roles: ["auditor"], permissions: [] },
+    },
+  };
+  const users: UserDirectory = { findActiveUser: async (id) => (id === user.id ? user : undefined) };
+  const store = new MemoryMcpOAuthStore();
+  const resource = new URL("https://afterstage.test/mcp");
+  const provider = new McpOAuthProvider({
+    store,
+    users,
+    resourceUrl: resource,
+    issuerUrl: new URL("https://afterstage.test/"),
+  });
+  const client = {
+    client_id: "synthetic-client",
+    redirect_uris: ["http://127.0.0.1/callback"],
+    token_endpoint_auth_method: "none",
+  };
+  const response = {
+    locals: {},
+    set() {
+      return this;
+    },
+    type() {
+      return this;
+    },
+    send() {
+      return this;
+    },
+  };
+  let requestId = "";
+  const createPending = store.createPendingAuthorization.bind(store);
+  store.createPendingAuthorization = async (input) => {
+    const id = await createPending(input);
+    requestId = id;
+    return id;
+  };
+  let html = "";
+  const approval = {
+    ...response,
+    send(body: string) {
+      html = body;
+      return this;
+    },
+  };
+  await provider.authorize(
+    client,
+    {
+      redirectUri: client.redirect_uris[0]!,
+      codeChallenge: "challenge",
+      scopes: ["notes:read", "notes:write"],
+      resource,
+    },
+    response as never,
+  );
+  await provider.approveAuthorization(requestId, user.id, approval as never);
+  const code = new URL(
+    html.match(/<textarea readonly>(.*?)<\/textarea>/)![1]!.replaceAll("&amp;", "&"),
+  ).searchParams.get("code")!;
+  const tokens = await provider.exchangeAuthorizationCode(client, code, undefined, client.redirect_uris[0], resource);
+  const app = await createApp(new ContentManager(), new PressManager(), undefined, users, undefined, undefined, store);
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(
+    () => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const rpc = async (token: string, method: string, params?: unknown) => {
+    const result = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) }),
+    });
+    const body = await result.text();
+    if (!result.ok) return { status: result.status, body: undefined };
+    const data = body.split("\n").find((line) => line.startsWith("data: "));
+    return {
+      status: result.status,
+      body: JSON.parse(data ? data.slice(6) : body) as { result?: { tools?: { name: string }[]; isError?: boolean } },
+    };
+  };
+  const names = async (token: string) =>
+    (await rpc(token, "tools/list")).body?.result?.tools?.map((tool) => tool.name) ?? [];
+  const ui = (token: string, path: string, method = "GET") =>
+    fetch(base + path, {
+      method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      ...(method === "POST" ? { body: "{}" } : {}),
+    });
+  const web = issueAccessToken(userForWorkspace(user)!);
+  assert.equal((await ui(web, "/api/content")).status, 200);
+  assert.ok((await names(tokens.access_token)).includes("crear_nota"));
+  assert.ok((await names(tokens.access_token)).includes("listar_notas"));
+  assert.ok(!(await names(tokens.access_token)).includes("publicar_nota_instagram"));
+  const limited = await store.createAccessToken({
+    clientId: client.client_id,
+    userId: user.id,
+    scopes: ["notes:read"],
+    resource: resource.href,
+    workspace: "workspace-a",
+    grantedTools: ["listar_notas"],
+    expiresAt: Date.now() + 60000,
+  });
+  assert.deepEqual(await names(limited), ["listar_notas"]);
+  const forbidden = await rpc(limited, "tools/call", { name: "crear_nota", arguments: {} });
+  assert.ok(forbidden.body?.result?.isError || forbidden.status >= 400 || !forbidden.body?.result);
+  assert.equal(canUseTool(userForWorkspace(user)!, ["notes:read"], "future_tool"), false);
+  user.workspaceAccess!["workspace-a"] = { roles: ["auditor"], permissions: [] };
+  assert.equal((await ui(web, "/api/content")).status, 401);
+  const auditorWeb = issueAccessToken(userForWorkspace(user)!);
+  assert.equal((await ui(auditorWeb, "/api/content")).status, 200);
+  assert.equal((await ui(auditorWeb, "/api/content", "POST")).status, 403);
+  assert.ok(!(await names(tokens.access_token)).includes("crear_nota"));
+  const denied = await rpc(tokens.access_token, "tools/call", { name: "crear_nota", arguments: {} });
+  assert.ok(denied.body?.result?.isError || denied.status >= 400 || !denied.body?.result);
+  process.env.AFTERSTAGE_WORKSPACE_ID = "workspace-b";
+  assert.equal((await rpc(tokens.access_token, "tools/list")).status, 401);
+  assert.equal((await ui(auditorWeb, "/api/content")).status, 401);
+  const otherWeb = issueAccessToken(userForWorkspace(user)!);
+  assert.equal((await ui(otherWeb, "/api/content")).status, 200);
+  await assert.rejects(() => provider.verifyAccessToken(tokens.access_token));
+  process.env.AFTERSTAGE_WORKSPACE_ID = "workspace-a";
+  delete user.workspaceAccess!["workspace-a"];
+  assert.equal((await rpc(tokens.access_token, "tools/list")).status, 401);
+});

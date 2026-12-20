@@ -925,6 +925,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "listar_fuentes_novedades",
         "listar_novedades_scrapeadas",
         "scrapear_novedades",
+        "seleccionar_ordenar_medios_instagram",
         "actualizar_blacklist_correo",
         "actualizar_contacto",
         "actualizar_nota",

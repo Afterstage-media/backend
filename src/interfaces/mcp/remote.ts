@@ -97,7 +97,7 @@ import {
   replacementStatuses,
 } from "../../domain/press/types.js";
 import { eventScheduleExpired } from "../../domain/press/event-schedule.js";
-import { McpOAuthProvider, mcpScopeRoles, mcpScopes, type McpScope, type McpOAuthStore } from "./oauth.js";
+import { McpOAuthProvider, mcpScopes, type McpScope, type McpOAuthStore } from "./oauth.js";
 import {
   actorFromRequest,
   authenticateUser,
@@ -106,6 +106,8 @@ import {
   type UserDirectory,
 } from "../http/security.js";
 import { log } from "../http/logger.js";
+import { canUseTool, toolScopes } from "./policy.js";
+import type { Role, Permission } from "../http/security.js";
 import type { AiNewsManager } from "../../application/ai-news-manager.js";
 import { splitEditorialAutomationRuns } from "../../application/editorial-scheduler.js";
 import { aiAnalysisSchema, sourceInputSchema } from "../../domain/ai-news/types.js";
@@ -424,104 +426,6 @@ const writeEditorialVoiceRoles = ["admin", "editor", "press"] as const;
 const readMailRoles = ["admin", "editor"] as const;
 const writeMailRoles = ["admin", "editor"] as const;
 const replyMailRoles = ["admin", "editor", "press", "community"] as const;
-const toolScopes: Record<string, readonly McpScope[]> = {
-  obtener_versiones_deployadas: ["notes:read"],
-  get_profile: ["notes:read"],
-  obtener_nota: ["notes:read"],
-  listar_notas: ["notes:read"],
-  consultar_borradores: ["notes:read"],
-  obtener_estadisticas: ["notes:read", "agenda:read"],
-  listar_agenda: ["agenda:read"],
-  crear_evento: ["agenda:write"],
-  actualizar_evento: ["agenda:write"],
-  eliminar_evento: ["agenda:write"],
-  crear_contacto_prensa: ["agenda:write"],
-  actualizar_contacto_prensa: ["agenda:write"],
-  eliminar_contacto_prensa: ["agenda:write"],
-  gestionar_acreditacion: ["agenda:write"],
-  eliminar_acreditacion: ["agenda:write"],
-  crear_cobertura: ["agenda:write"],
-  actualizar_cobertura: ["agenda:write"],
-  eliminar_cobertura: ["agenda:write"],
-  ejecutar_seguimientos_prensa: ["agenda:write"],
-  obtener_dossier_prensa: ["agenda:read"],
-  actualizar_dossier_prensa: ["agenda:write"],
-  buscar_directorio: ["directory:read"],
-  crear_contacto: ["directory:write"],
-  actualizar_contacto: ["directory:write"],
-  listar_reemplazos: ["replacements:read"],
-  crear_busqueda_reemplazo: ["agenda:write"],
-  actualizar_busqueda_reemplazo: ["agenda:write"],
-  eliminar_busqueda_reemplazo: ["agenda:write"],
-  listar_postulaciones_reemplazo: ["replacements:read"],
-  asignar_postulacion_reemplazo: ["agenda:write"],
-  crear_nota: ["notes:write"],
-  crear_reporte_bug: ["bug_reports:write"],
-  listar_reportes_bug: ["bug_reports:read"],
-  listar_reportes_bug_admin: ["bug_reports:admin"],
-  resolver_reporte_bug: ["bug_reports:admin"],
-  recompartir_nota_instagram: ["instagram:publish"],
-  publicar_nota_instagram: ["instagram:publish"],
-  crear_carrusel_instagram: ["notes:write"],
-  crear_grafica_tipografica_instagram: ["notes:write"],
-  buscar_fotos_instagram: ["notes:read"],
-  revisar_derechos_foto_instagram: ["notes:write"],
-  crear_pieza_instagram: ["notes:write"],
-  crear_serie_social: ["notes:write"],
-  actualizar_serie_social: ["notes:write"],
-  listar_series_sociales: ["notes:read"],
-  crear_borrador_serie_social: ["notes:write"],
-  listar_plantillas_sociales: ["notes:read"],
-  corregir_lamina_instagram: ["notes:write"],
-  agregar_imagenes_nota: ["notes:write"],
-  modificar_nota: ["notes:write"],
-  actualizar_nota: ["notes:write"],
-  cambiar_estado_nota: ["notes:write"],
-  obtener_voz_notero: ["voice:read"],
-  actualizar_voz_notero: ["voice:write"],
-  listar_rutas_correo: ["mail:read"],
-  listar_blacklist_correo: ["mail:read"],
-  actualizar_blacklist_correo: ["mail:write"],
-  listar_conversaciones_correo: ["mail:read"],
-  leer_conversacion_correo: ["mail:read"],
-  responder_conversacion_correo: ["mail:reply"],
-  crear_ruta_correo: ["mail:write"],
-  actualizar_ruta_correo: ["mail:write"],
-  eliminar_ruta_correo: ["mail:write"],
-  instagram_listar_conversaciones: ["notes:read"],
-  instagram_leer_mensajes: ["notes:read"],
-  instagram_responder_mensaje: ["notes:write"],
-  instagram_listar_comentarios: ["notes:read"],
-  instagram_responder_comentario: ["notes:write"],
-  instagram_like_comentario: ["notes:write"],
-  listar_colaboradores_confiables_instagram: ["notes:read"],
-  agregar_colaborador_confiable_instagram: ["notes:write"],
-  quitar_colaborador_confiable_instagram: ["notes:write"],
-  obtener_estado_plataforma: ["platform:read"],
-  gestionar_operacion_plataforma: ["platform:write"],
-  listar_fuentes_novedades: ["notes:read"],
-  buscar_novedades_semana: ["notes:write"],
-  estado_automatizacion_novedades: ["notes:read"],
-  crear_paquete_novedad_gemini: ["notes:write"],
-  generar_borrador_novedad: ["notes:write"],
-  guardar_fuente_novedades: ["notes:write"],
-  eliminar_fuente_novedades: ["notes:write"],
-  scrapear_novedades: ["notes:write"],
-  listar_novedades_scrapeadas: ["notes:read"],
-  analizar_novedades_gemini: ["notes:write"],
-  crear_copy_gemini: ["notes:write"],
-};
-
-const toolsAllowedForRoles = (roles: readonly string[]): Set<string> =>
-  new Set(
-    Object.entries(toolScopes)
-      .filter(([name, scopes]) =>
-        name === "publicar_nota_instagram" || name.startsWith("instagram_") || name.includes("colaborador")
-          ? roles.includes("admin")
-          : scopes.every((scope) => mcpScopeRoles[scope].some((role) => roles.includes(role))),
-      )
-      .map(([name]) => name),
-  );
 const escapeHtml = (value: string): string =>
   value.replace(
     /[&<>"']/g,
@@ -559,19 +463,28 @@ export const createRemoteMcpServer = (
   bugReports?: BugReportManager,
   eventSubscriptions?: McpEventSubscriptionStore,
   verifyEventCallback: CallbackVerifier = verifyCallbackChallenge,
+  verifiedAuth?: { scopes: string[]; extra?: Record<string, unknown> },
 ) => {
   const server = new McpServer({
     name: "afterstage-notes",
     version: "1.0.0",
   });
+  const canSubscribe = (auth?: { scopes: string[]; extra?: Record<string, unknown> }) => {
+    const actorRoles = Array.isArray(auth?.extra?.roles) ? auth.extra.roles : [];
+    return (
+      !!auth?.extra?.userId &&
+      auth.scopes.includes("notes:read") &&
+      actorRoles.some((role) => role === "admin" || role === "editor")
+    );
+  };
   if (process.env.MCP_EVENTS_ENABLED === "true" && eventSubscriptions) {
     server.server.registerCapabilities({ events: {} } as never);
-    server.server.setRequestHandler(eventsListRequestSchema, async () => ({
-      events: roles?.some((role) => role === "admin" || role === "editor") ? [publicationEventDefinition] : [],
+    server.server.setRequestHandler(eventsListRequestSchema, async (_request, extra) => ({
+      events: canSubscribe(extra.authInfo) ? [publicationEventDefinition] : [],
     }));
     server.server.setRequestHandler(eventsSubscribeRequestSchema, async ({ params }, extra) => {
       const ownerId = typeof extra.authInfo?.extra?.userId === "string" ? extra.authInfo.extra.userId : undefined;
-      if (!ownerId || !roles?.some((role) => role === "admin" || role === "editor"))
+      if (!ownerId || !canSubscribe(extra.authInfo))
         throw new McpError(ErrorCode.InvalidRequest, "No autorizado para suscribirse a novedades editoriales");
       if (Object.keys(params.arguments).length)
         throw new McpError(ErrorCode.InvalidParams, "La suscripción no acepta filtros");
@@ -617,7 +530,21 @@ export const createRemoteMcpServer = (
       return { unsubscribed: await eventSubscriptions.deleteEventSubscription(ownerId, params.id) };
     });
   }
-  const allowedTools = roles ? toolsAllowedForRoles(roles) : undefined;
+  // The HTTP entry point supplies the verified request identity. The callback
+  // checks the same policy again using the authenticated transport context.
+  const catalogActor = verifiedAuth
+    ? {
+        roles: (Array.isArray(verifiedAuth.extra?.roles) ? verifiedAuth.extra.roles : []) as Role[],
+        permissions: (Array.isArray(verifiedAuth.extra?.permissions)
+          ? verifiedAuth.extra.permissions
+          : []) as Permission[],
+      }
+    : roles
+      ? { roles: roles as Role[], permissions: [] as Permission[] }
+      : undefined;
+  const catalogGrants = verifiedAuth
+    ? ((Array.isArray(verifiedAuth.extra?.grantedTools) ? verifiedAuth.extra.grantedTools : []) as string[])
+    : undefined;
   const mailboxManager = mailbox ? new MailboxManager(mailbox, undefined, press) : undefined;
   const templates = socialTemplates ?? new MemorySocialTemplateStore();
   const instagramService = instagramTrustedCollaborators
@@ -638,13 +565,25 @@ export const createRemoteMcpServer = (
     },
     callback: ToolCallback<InputArgs>,
   ) => {
-    if (allowedTools && !allowedTools.has(name)) return;
+    if (!Object.hasOwn(toolScopes, name)) return;
+    if (catalogActor && !canUseTool(catalogActor, verifiedAuth?.scopes ?? [...mcpScopes], name, catalogGrants)) return;
     const tracedCallback = async (
       input: Parameters<ToolCallback<InputArgs>>[0],
       extra: Parameters<ToolCallback<InputArgs>>[1],
     ) => {
       const startedAt = Date.now();
       try {
+        const auth = extra?.authInfo;
+        const identity = auth?.extra;
+        const actor = {
+          roles: (Array.isArray(identity?.roles) ? identity.roles : []) as Role[],
+          permissions: (Array.isArray(identity?.permissions) ? identity.permissions : []) as Permission[],
+        };
+        const grants = Array.isArray(identity?.grantedTools)
+          ? identity.grantedTools.filter((item): item is string => typeof item === "string")
+          : undefined;
+        if (!identity?.userId || !auth || !canUseTool(actor, auth.scopes, name, grants))
+          throw new Error("Permisos insuficientes para esta herramienta");
         const result = await callback(input, extra!);
         log("info", "mcp_tool_completed", {
           correlationId,
@@ -2847,7 +2786,7 @@ export const createRemoteMcpServer = (
     },
   );
 
-  server.registerTool(
+  registerTool(
     "cambiar_estado_nota",
     {
       title: "Cambiar estado de nota",
@@ -3562,6 +3501,8 @@ export const mountRemoteMcp = (
         aiNews,
         bugReports,
         store,
+        verifyCallbackChallenge,
+        request.auth,
       );
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);
