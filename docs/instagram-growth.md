@@ -33,12 +33,12 @@ bajas individuales ni atribuye seguidores a una publicación.
 - `obtener_estadisticas` incluye el análisis predeterminado cuando el usuario
   tiene permiso de métricas. Sus permisos editoriales existentes siguen vigentes.
 
-El MCP admite el scope `instagram:metrics` y, para conexiones editoriales
-existentes, `notes:read` con rol editorial de lectura. En ambos casos exige
+El MCP requiere el scope `instagram:metrics`, la herramienta autorizada y
 rol admin/social o el permiso de usuario `instagram:metrics`. La identidad,
-actividad y permisos se resuelven mediante el proveedor OAuth existente. La
-instalación actual utiliza una base de datos por workspace y no acepta un
-workspace arbitrario en la consulta.
+workspace, actividad y permisos se resuelven mediante el proveedor OAuth
+existente. `obtener_estadisticas` conserva su autorización editorial y sólo
+incluye el análisis para usuarios con permiso de métricas. La instalación usa
+la base configurada del workspace y no acepta un workspace arbitrario.
 
 ## Elección de proveedor
 

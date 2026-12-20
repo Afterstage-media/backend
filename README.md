@@ -321,3 +321,24 @@ Antes de una publicación real: probá **Simular publicación**, verificá que l
 El radar de feed detecta el enlace oficial de material de prensa en los comunicados de CZ y lo guarda en las notas internas del borrador. La detección funciona sin credenciales y no cambia aprobación, programación ni publicación.
 
 Para resolver automáticamente un afiche o tapa desde una carpeta pública de prensa, configurar `EDITORIAL_PRESS_DRIVE_API_KEY` como secreto del backend: una clave separada habilitada **solo** para Google Drive API. No necesita acceso a un Drive personal. La búsqueda se restringe a imágenes dentro de la carpeta enlazada por el comunicado. Si hay varias coincidencias, faltan datos o la carpeta no se puede leer, se conserva el enlace al kit para revisión. Para descargar y componer una imagen, además debe constar un crédito en la descripción del archivo y una política `EDITORIAL_PRESS_IMAGE_POLICIES_JSON` que cubra el uso y adaptación (origen `czcomunicacion.com`, imágenes `drive.google.com`, usos `instagram` y `adaptation`, con evidencia real de autorización). No activar una política por el solo hecho de que la carpeta sea pública.
+
+### Autorización de UI y MCP
+
+Cada deployment atiende un workspace. `AFTERSTAGE_WORKSPACE_ID` vale `afterstage`
+por defecto. Para otro workspace se requiere una base MongoDB independiente
+llamada `afterstage_<workspace>`. Los identificadores admiten letras minúsculas,
+números y guiones. La separación de bases mantiene aislados los datos.
+
+Los usuarios existentes sin `workspaceAccess` pertenecen al workspace
+`afterstage`. Para cuentas con acceso explícito, el documento de usuario puede
+contener `workspaceAccess` con entradas por identificador y sus `roles`,
+`permissions` y `active` opcional. La aplicación consulta esa pertenencia en cada
+request. La gestión de usuarios modifica los permisos del workspace actual.
+
+OAuth conserva los scopes consentidos y registra las herramientas disponibles
+al aprobar. Cada llamada vuelve a comprobar la identidad vigente, el workspace,
+la audiencia, los scopes y ese límite. Las herramientas nuevas requieren una
+entrada explícita en `src/interfaces/mcp/policy.ts` y quedan disponibles para
+nuevos consentimientos compatibles. Los grants anteriores al registro por
+herramienta se limitan al catálogo histórico. Revocar una conexión sigue
+invalidando sus tokens.

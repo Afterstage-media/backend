@@ -5,6 +5,7 @@ import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprot
 import {
   AccessDeniedError,
   InvalidGrantError,
+  InvalidTokenError,
   InvalidRequestError,
   InvalidScopeError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -16,52 +17,10 @@ import type {
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { McpEventDelivery, McpEventSubscription, McpEventSubscriptionStore } from "./events.js";
 import { encryptSecret, decryptSecret } from "../../infrastructure/security/secret-box.js";
-import type { Actor, Role, UserDirectory } from "../http/security.js";
+import { userForWorkspace, workspaceId, type Actor, type UserDirectory } from "../http/security.js";
 
-export const mcpScopes = [
-  "notes:read",
-  "notes:write",
-  "agenda:read",
-  "agenda:write",
-  "directory:read",
-  "directory:write",
-  "replacements:read",
-  "voice:read",
-  "voice:write",
-  "mail:read",
-  "mail:write",
-  "mail:reply",
-  "platform:read",
-  "platform:write",
-  "instagram:publish",
-  "instagram:metrics",
-  "bug_reports:read",
-  "bug_reports:write",
-  "bug_reports:admin",
-] as const;
-export type McpScope = (typeof mcpScopes)[number];
-
-export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
-  "notes:read": ["admin", "editor", "press", "auditor"],
-  "notes:write": ["admin", "editor"],
-  "agenda:read": ["admin", "press", "auditor"],
-  "agenda:write": ["admin", "press"],
-  "directory:read": ["admin", "editor", "press", "directory", "auditor"],
-  "directory:write": ["admin", "editor", "press", "directory"],
-  "replacements:read": ["admin", "press", "auditor"],
-  "voice:read": ["admin", "editor", "press", "auditor"],
-  "voice:write": ["admin", "editor", "press"],
-  "mail:read": ["admin", "editor"],
-  "mail:write": ["admin", "editor"],
-  "mail:reply": ["admin", "editor", "press", "community"],
-  "platform:read": ["admin", "editor", "press", "community", "auditor"],
-  "platform:write": ["admin", "editor", "press", "community", "directory"],
-  "bug_reports:read": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
-  "bug_reports:write": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
-  "bug_reports:admin": ["admin"],
-  "instagram:publish": ["admin", "editor", "social"],
-  "instagram:metrics": ["admin", "editor", "press", "auditor", "social"],
-};
+import { availableTools, canUseScope, legacyGrantedTools, mcpScopes, type McpScope } from "./policy.js";
+export { mcpScopes, mcpScopeRoles, type McpScope } from "./policy.js";
 
 type PendingAuthorization = {
   id: string;
@@ -77,6 +36,8 @@ type PendingAuthorization = {
 };
 
 type AuthorizationCode = PendingAuthorization & {
+  grantedTools?: string[];
+  workspace?: string;
   userId: string;
   codeHash: string;
 };
@@ -87,6 +48,8 @@ type AccessToken = {
   clientId: string;
   userId: string;
   scopes: string[];
+  grantedTools?: string[];
+  workspace?: string;
   resource?: string;
   issuedAt?: number;
   expiresAt: number;
@@ -739,11 +702,10 @@ export class McpOAuthProvider implements OAuthServerProvider {
     response.set("Cache-Control", "no-store");
     const request = await this.store.getPendingAuthorization(requestId);
     if (!request) throw new InvalidGrantError("La solicitud OAuth expiró o ya fue utilizada");
-    const user = await this.options.users.findActiveUser(userId);
+    const user = userForWorkspace(await this.options.users.findActiveUser(userId));
     if (!user || user.active === false) throw new AccessDeniedError("La sesión de Afterstage no es válida");
     const deniedScope = request.scopes.find((scope) => {
-      const allowedRoles = mcpScopeRoles[scope as McpScope];
-      return !allowedRoles?.some((role) => user.roles.includes(role));
+      return !canUseScope(user, scope);
     });
     if (deniedScope) throw new AccessDeniedError(`Tu usuario no tiene permiso para el scope ${deniedScope}`);
     const approved = await this.store.approvePendingAuthorization(requestId, user.id);
@@ -757,6 +719,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
       ...(approved.resource ? { resource: approved.resource } : {}),
       expiresAt: approved.expiresAt,
       userId: user.id,
+      grantedTools: availableTools(user, approved.scopes),
+      workspace: workspaceId(),
     });
     const redirect = new URL(approved.redirectUri);
     redirect.searchParams.set("code", code);
@@ -792,13 +756,25 @@ export class McpOAuthProvider implements OAuthServerProvider {
     resource?: URL,
   ): Promise<OAuthTokens> {
     const code = await this.store.getAuthorizationCode(authorizationCode);
-    if (!code || code.clientId !== client.client_id)
+    if (
+      !code ||
+      code.clientId !== client.client_id ||
+      code.resource !== this.options.resourceUrl.href ||
+      (code.workspace ?? "afterstage") !== workspaceId()
+    )
       throw new InvalidGrantError("El código de autorización no es válido");
     if (redirectUri && redirectUri !== code.redirectUri) throw new InvalidGrantError("redirect_uri no coincide");
     if (resource && resource.href !== code.resource) throw new InvalidGrantError("resource no coincide");
     const consumed = await this.store.consumeAuthorizationCode(authorizationCode);
     if (!consumed) throw new InvalidGrantError("El código de autorización ya fue utilizado");
-    return this.issueTokens(client.client_id, consumed.userId, consumed.scopes, consumed.resource);
+    return this.issueTokens(
+      client.client_id,
+      consumed.userId,
+      consumed.scopes,
+      consumed.resource,
+      undefined,
+      consumed.grantedTools ?? [],
+    );
   }
 
   async exchangeRefreshToken(
@@ -808,35 +784,57 @@ export class McpOAuthProvider implements OAuthServerProvider {
     resource?: URL,
   ): Promise<OAuthTokens> {
     const stored = await this.store.getRefreshToken(refreshToken);
-    if (!stored || stored.clientId !== client.client_id) throw new InvalidGrantError("El refresh token no es válido");
+    if (
+      !stored ||
+      stored.clientId !== client.client_id ||
+      stored.resource !== this.options.resourceUrl.href ||
+      (stored.workspace ?? "afterstage") !== workspaceId()
+    )
+      throw new InvalidGrantError("El refresh token no es válido");
     if (resource && resource.href !== stored.resource) throw new InvalidGrantError("resource no coincide");
     const granted = scopes ?? stored.scopes;
     if (granted.some((scope) => !stored.scopes.includes(scope)))
       throw new InvalidScopeError("No se puede ampliar el scope");
     const consumed = await this.store.consumeRefreshToken(refreshToken);
     if (!consumed) throw new InvalidGrantError("El refresh token ya fue utilizado");
-    const user = await this.options.users.findActiveUser(stored.userId);
+    const user = userForWorkspace(await this.options.users.findActiveUser(stored.userId));
     if (!user || user.active === false) throw new InvalidGrantError("El usuario ya no está activo");
     const deniedScope = stored.scopes.find((scope) => {
-      const allowedRoles = mcpScopeRoles[scope as McpScope];
-      return !allowedRoles?.some((role) => user.roles.includes(role));
+      return !canUseScope(user, scope);
     });
     if (deniedScope) throw new InvalidGrantError(`El usuario ya no tiene permiso para el scope ${deniedScope}`);
-    return this.issueTokens(client.client_id, user.id, granted, stored.resource, stored.grantId);
+    return this.issueTokens(
+      client.client_id,
+      user.id,
+      granted,
+      stored.resource,
+      stored.grantId,
+      stored.grantedTools ?? legacyGrantedTools(user, stored.scopes),
+    );
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const stored = await this.store.getAccessToken(token);
-    if (!stored) throw new InvalidGrantError("El access token no es válido");
-    const user = await this.options.users.findActiveUser(stored.userId);
-    if (!user || user.active === false) throw new InvalidGrantError("El usuario ya no está activo");
+    if (
+      !stored ||
+      stored.resource !== this.options.resourceUrl.href ||
+      (stored.workspace ?? "afterstage") !== workspaceId()
+    )
+      throw new InvalidTokenError("El access token no es válido");
+    const user = userForWorkspace(await this.options.users.findActiveUser(stored.userId));
+    if (!user || user.active === false) throw new InvalidTokenError("El usuario ya no está activo");
     return {
       token,
       clientId: stored.clientId,
       scopes: stored.scopes,
       expiresAt: Math.floor(stored.expiresAt / 1000),
       resource: stored.resource ? new URL(stored.resource) : undefined,
-      extra: { userId: user.id, roles: user.roles, permissions: user.permissions },
+      extra: {
+        userId: user.id,
+        roles: user.roles,
+        permissions: user.permissions,
+        grantedTools: stored.grantedTools ?? legacyGrantedTools(user, stored.scopes),
+      },
     };
   }
 
@@ -850,6 +848,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     scopes: string[],
     resource?: string,
     grantId: string = randomUUID(),
+    grantedTools: string[] = [],
   ): Promise<OAuthTokens> {
     const expiresIn = 3600;
     const issuedAt = now();
@@ -858,6 +857,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
       clientId,
       userId,
       scopes,
+      grantedTools,
+      workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,
       expiresAt: issuedAt + expiresIn * 1000,
@@ -867,6 +868,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
       clientId,
       userId,
       scopes,
+      grantedTools,
+      workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,
       expiresAt: issuedAt + 30 * 24 * 60 * 60_000,

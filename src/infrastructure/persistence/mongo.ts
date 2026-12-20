@@ -33,7 +33,13 @@ import type { ContentRepository } from "./content-store.js";
 import type { IdempotentOperationResult, PressRepository } from "./press-store.js";
 import type { DirectoryRepository } from "./directory-store.js";
 import type { DirectoryInput, DirectoryItem, DirectoryPatch } from "../../domain/directory/types.js";
-import type { ActiveUser, ManagedUser, ManagedUserInput, UserDirectory } from "../../interfaces/http/security.js";
+import {
+  workspaceId,
+  type ActiveUser,
+  type ManagedUser,
+  type ManagedUserInput,
+  type UserDirectory,
+} from "../../interfaces/http/security.js";
 import { MongoMonetizationStore } from "./monetization-store.js";
 import { MonetizationManager } from "../../application/monetization-manager.js";
 import { MongoMcpOAuthStore } from "../../interfaces/mcp/oauth.js";
@@ -973,6 +979,9 @@ export class MongoUserDirectory implements UserDirectory {
           id: String(user._id),
           roles: user.roles as ActiveUser["roles"],
           permissions: user.permissions as ActiveUser["permissions"],
+          ...(user.workspaceAccess !== undefined
+            ? { workspaceAccess: user.workspaceAccess as ActiveUser["workspaceAccess"] }
+            : {}),
           active: user.active as boolean | undefined,
           sessionVersion: typeof user.sessionVersion === "number" ? user.sessionVersion : 0,
         }
@@ -990,6 +999,9 @@ export class MongoUserDirectory implements UserDirectory {
           id: String(user._id),
           roles: user.roles as ActiveUser["roles"],
           permissions: user.permissions as ActiveUser["permissions"],
+          ...(user.workspaceAccess !== undefined
+            ? { workspaceAccess: user.workspaceAccess as ActiveUser["workspaceAccess"] }
+            : {}),
           active: user.active as boolean | undefined,
           sessionVersion: typeof user.sessionVersion === "number" ? user.sessionVersion : 0,
           email: typeof user.email === "string" ? user.email : undefined,
@@ -998,13 +1010,17 @@ export class MongoUserDirectory implements UserDirectory {
       : undefined;
   }
   private managed(document: MongoRecord): ManagedUser {
+    const access = document.workspaceAccess as ActiveUser["workspaceAccess"];
+    const membership = access?.[workspaceId()];
     return {
       id: String(document._id),
       username: typeof document.username === "string" ? document.username : undefined,
       email: typeof document.email === "string" ? document.email : undefined,
-      roles: Array.isArray(document.roles) ? (document.roles as ManagedUser["roles"]) : [],
-      permissions: Array.isArray(document.permissions) ? (document.permissions as ManagedUser["permissions"]) : [],
-      active: document.active !== false,
+      roles: membership?.roles ?? (Array.isArray(document.roles) ? (document.roles as ManagedUser["roles"]) : []),
+      permissions:
+        membership?.permissions ??
+        (Array.isArray(document.permissions) ? (document.permissions as ManagedUser["permissions"]) : []),
+      active: document.active !== false && membership?.active !== false,
       createdAt: typeof document.createdAt === "string" ? document.createdAt : undefined,
       updatedAt: typeof document.updatedAt === "string" ? document.updatedAt : undefined,
       lastLoginAt: typeof document.lastLoginAt === "string" ? document.lastLoginAt : undefined,
@@ -1015,7 +1031,12 @@ export class MongoUserDirectory implements UserDirectory {
       .find({ roles: { $exists: true, $type: "array", $ne: [] } } as never)
       .sort({ active: -1, updatedAt: -1, createdAt: -1 })
       .toArray();
-    return users.map((user) => this.managed(user));
+    return users
+      .filter((user) => {
+        const access = user.workspaceAccess as ActiveUser["workspaceAccess"];
+        return access === undefined ? workspaceId() === "afterstage" : Object.hasOwn(access ?? {}, workspaceId());
+      })
+      .map((user) => this.managed(user));
   }
   async createUser(input: ManagedUserInput): Promise<ManagedUser> {
     const now = timestamps();
@@ -1027,6 +1048,13 @@ export class MongoUserDirectory implements UserDirectory {
       roles: input.roles,
       permissions: input.permissions,
       active: input.active,
+      ...(workspaceId() !== "afterstage"
+        ? {
+            workspaceAccess: {
+              [workspaceId()]: { roles: input.roles, permissions: input.permissions, active: input.active },
+            },
+          }
+        : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -1038,7 +1066,26 @@ export class MongoUserDirectory implements UserDirectory {
     id: string,
     patch: Partial<Omit<ManagedUserInput, "id" | "passwordHash">> & { passwordHash?: string },
   ): Promise<ManagedUser | undefined> {
-    const values = cleanPatch({ ...patch, updatedAt: timestamps() });
+    const current = await this.collection.findOne({ _id: id });
+    if (!current) return undefined;
+    const access = current.workspaceAccess as ActiveUser["workspaceAccess"];
+    const workspace = workspaceId();
+    if (access === undefined ? workspace !== "afterstage" : !Object.hasOwn(access ?? {}, workspace)) return undefined;
+    const { roles, permissions, active, ...identity } = patch;
+    // Shared account credentials and identity are managed outside a workspace.
+    if (access && Object.keys(access).length > 1 && Object.keys(identity).length)
+      throw new Error("No se puede modificar la identidad compartida desde un workspace");
+    const values = cleanPatch({
+      ...identity,
+      ...(access
+        ? {
+            ...(roles !== undefined ? { [`workspaceAccess.${workspace}.roles`]: roles } : {}),
+            ...(permissions !== undefined ? { [`workspaceAccess.${workspace}.permissions`]: permissions } : {}),
+            ...(active !== undefined ? { [`workspaceAccess.${workspace}.active`]: active } : {}),
+          }
+        : { roles, permissions, active }),
+      updatedAt: timestamps(),
+    });
     await this.collection.updateOne(
       { _id: id },
       (patch.passwordHash ? { $set: values, $inc: { sessionVersion: 1 } } : { $set: values }) as never,
@@ -1056,6 +1103,9 @@ export class MongoUserDirectory implements UserDirectory {
       roles: user.roles,
       permissions: user.permissions,
       active: true,
+      ...(workspaceId() !== "afterstage"
+        ? { workspaceAccess: { [workspaceId()]: { roles: user.roles, permissions: user.permissions, active: true } } }
+        : {}),
       createdAt: new Date().toISOString(),
     });
     return user;
@@ -1179,6 +1229,12 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
   const uri = process.env.MONGODB_URI;
   if (!uri) throw new Error("MONGODB_URI es obligatorio: el backend no inicia sin MongoDB");
   // Small long-running editorial service: conservative pool and bounded waits avoid idle Atlas connections and hung requests.
+  const workspace = workspaceId();
+  const database = process.env.MONGODB_DB ?? "afterstage";
+  if (workspace !== "afterstage" && (!/^[a-z0-9-]{1,40}$/.test(workspace) || database !== `afterstage_${workspace}`))
+    throw new Error("Cada workspace requiere su propia base de datos afterstage_<workspace>");
+  if (workspace === "afterstage" && database.startsWith("afterstage_"))
+    throw new Error("La base de datos está reservada para otro workspace");
   const client = new MongoClient(uri, {
     maxPoolSize: 20,
     minPoolSize: 0,
@@ -1189,7 +1245,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     waitQueueTimeoutMS: 30_000,
   });
   await client.connect();
-  const db = client.db(process.env.MONGODB_DB ?? "afterstage");
+  const db = client.db(database);
   const content = new MongoContentStore(
     db.collection<MongoRecord>("contents"),
     db.collection<MongoRecord>("content_instagram_repost_operations"),
