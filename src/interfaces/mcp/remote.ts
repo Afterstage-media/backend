@@ -426,6 +426,7 @@ const writeEditorialVoiceRoles = ["admin", "editor", "press"] as const;
 const readMailRoles = ["admin", "editor"] as const;
 const writeMailRoles = ["admin", "editor"] as const;
 const replyMailRoles = ["admin", "editor", "press", "community"] as const;
+
 const escapeHtml = (value: string): string =>
   value.replace(
     /[&<>"']/g,
@@ -1339,6 +1340,41 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "analizar_crecimiento_instagram",
+    {
+      title: "Analizar crecimiento de Instagram",
+      description:
+        "Compara publicaciones por formato y edad de la lectura. Los datos ausentes son null. Incluye cambios de seguidores cuando existen lecturas comparables.",
+      inputSchema: {
+        days: z.number().int().min(1).max(35).default(30),
+        limit: z.number().int().min(1).max(100).default(50),
+      },
+      outputSchema: z.object({
+        asOf: z.string(),
+        days: z.number(),
+        total: z.number(),
+        items: z.array(z.unknown()),
+        aggregates: z.array(z.unknown()),
+        followers: z.record(z.string(), z.unknown()),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: {
+        securitySchemes: [{ type: "oauth2", scopes: ["instagram:metrics"] }],
+      },
+    },
+    async ({ days, limit }, extra) => {
+      const actor = authFromExtra(extra, "instagram:metrics");
+      if (
+        !actor.roles.includes("admin") &&
+        !actor.roles.includes("social") &&
+        !actor.permissions.includes("instagram:metrics")
+      )
+        throw new Error("Se requiere permiso de métricas de Instagram");
+      return textResult(await manager.instagramGrowth({ days, limit }));
+    },
+  );
+
+  registerTool(
     "obtener_estadisticas",
     {
       title: "Obtener estadísticas",
@@ -1351,8 +1387,12 @@ export const createRemoteMcpServer = (
       },
     },
     async (_input, extra) => {
-      authFromExtra(extra, "notes:read", readNotesRoles);
+      const actor = authFromExtra(extra, "notes:read", readNotesRoles);
       authFromExtra(extra, "agenda:read", readAgendaRoles);
+      const canReadGrowth =
+        actor.roles.includes("admin") ||
+        actor.roles.includes("social") ||
+        actor.permissions.includes("instagram:metrics");
       const [published, instagram, pressSnapshot] = await Promise.all([
         manager.store.list("published"),
         manager.instagramMetrics(),
@@ -1367,6 +1407,7 @@ export const createRemoteMcpServer = (
           facebook: published.filter((item) => item.remoteIds.facebook).length,
           views: published.reduce((total, item) => total + (item.viewCount ?? 0), 0),
           instagramMetrics: instagram,
+          ...(canReadGrowth ? { instagramGrowth: await manager.instagramGrowth({ days: 30, limit: 50 }) } : {}),
         },
         agenda: {
           events: pressSnapshot.events.length,

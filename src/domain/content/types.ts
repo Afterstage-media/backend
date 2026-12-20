@@ -168,6 +168,8 @@ export type ContentItem = ContentInput & {
   instagramPublicationState?: "attempting" | "uncertain" | "published" | null;
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;
+  instagramMediaPublishedAt?: string | null;
+  instagramMetricObservations?: InstagramMetricObservation[];
   publicationEvents?: import("./publication-events.js").PublicationReadyEvent[];
 };
 
@@ -184,7 +186,22 @@ export type InstagramMetrics = {
   observed?: (keyof Omit<InstagramMetrics, "fetchedAt" | "observed">)[];
 };
 
-export type Database = { contents: ContentItem[] };
+export type InstagramMetricObservation = {
+  mediaId: string;
+  publishedAt: string;
+  metrics: InstagramMetrics;
+};
+
+export type InstagramAccountObservation = {
+  accountId: string;
+  followers: number;
+  fetchedAt: string;
+};
+
+export type Database = {
+  contents: ContentItem[];
+  instagramAccountObservations?: InstagramAccountObservation[];
+};
 
 export const slugify = (value: string) =>
   value

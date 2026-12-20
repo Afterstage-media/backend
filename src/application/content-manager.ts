@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { analyzeInstagramGrowth, instagramObservationPriority } from "./instagram-growth.js";
 import { createHash, createHmac } from "node:crypto";
 import path from "node:path";
 import { AiWriter, type GenerationKind } from "../infrastructure/integrations/ai.js";
@@ -1831,6 +1832,7 @@ export class ContentManager {
         ...current.remoteIds,
         ...(remote.instagram ? { instagram: remote.instagram } : {}),
       },
+      ...(remote.instagram ? { instagramMediaPublishedAt: new Date().toISOString(), instagramMetrics: null } : {}),
       containerId: remote.containerId ?? null,
       publishedMediaId: remote.instagram ?? current.publishedMediaId,
       lastError: null,
@@ -1846,28 +1848,50 @@ export class ContentManager {
     if (!mediaId) throw new Error("El contenido todavía no tiene una publicación de Instagram");
     const metrics = await this.publisher.getInstagramMetrics(mediaId, dryRun, current.type);
     if (dryRun) return { ...current, instagramMetrics: metrics };
-    const updated = await this.store.update(id, { instagramMetrics: metrics });
-    if (!updated) throw new Error("Contenido no encontrado");
-    return updated;
+    const publishedAt = current.instagramMediaPublishedAt ?? current.publishedAt;
+    if (!publishedAt) {
+      const updated = await this.store.update(id, { instagramMetrics: metrics });
+      if (!updated) throw new Error("Contenido no encontrado");
+      return updated;
+    }
+    if (
+      current.instagramMetrics?.observed?.length &&
+      !(current.instagramMetricObservations ?? []).some((entry) => entry.mediaId === mediaId)
+    ) {
+      const previous = current.instagramMetrics;
+      if (Date.parse(previous.fetchedAt) >= Date.parse(publishedAt))
+        await this.store.recordInstagramMetrics(id, { mediaId, publishedAt, metrics: previous });
+    }
+    const recorded = await this.store.recordInstagramMetrics(id, { mediaId, publishedAt, metrics });
+    if (!recorded) throw new Error("La publicación cambió durante la consulta de métricas");
+    return this.required(id);
   }
 
   async refreshRecentInstagramMetrics(now = Date.now()) {
-    const items = (await this.store.list())
-      .filter((item) => {
-        if (item.status !== "published" || !item.remoteIds.instagram || !item.publishedAt) return false;
-        const age = now - Date.parse(item.publishedAt);
-        if (item.type === "story") return age >= 60 * 60_000 && age < 23 * 60 * 60_000 && !item.instagramMetrics;
-        return (
-          age >= 60 * 60_000 &&
-          age < 28 * 86_400_000 &&
-          (!item.instagramMetrics || now - Date.parse(item.instagramMetrics.fetchedAt) >= 7 * 86_400_000)
-        );
-      })
-      .sort((a, b) => Number(b.type === "story") - Number(a.type === "story"))
-      .slice(0, 12);
+    const items = (await this.store.list("published"))
+      .map((item) => ({ item, priority: instagramObservationPriority(item, now) }))
+      .filter((entry): entry is { item: ContentItem; priority: number } => entry.priority !== null)
+      .sort((a, b) => a.priority - b.priority || (b.item.publishedAt ?? "").localeCompare(a.item.publishedAt ?? ""))
+      .slice(0, 12)
+      .map(({ item }) => item);
     const outcomes = await Promise.allSettled(items.map((item) => this.refreshInstagramMetrics(item.id)));
+    let accountStatus: "recorded" | "unavailable" | "failed" = "unavailable";
+    try {
+      const account = await this.publisher.getInstagramAccountObservation();
+      if (account) {
+        await this.store.recordInstagramAccount(account);
+        accountStatus = "recorded";
+      }
+    } catch {
+      accountStatus = "failed";
+    }
     const refreshed = outcomes.filter((outcome) => outcome.status === "fulfilled").length;
-    return { refreshed, failed: outcomes.length - refreshed };
+    return { refreshed, failed: outcomes.length - refreshed, accountStatus };
+  }
+
+  async instagramGrowth(options: { days: number; limit: number }, now = Date.now()) {
+    const [contents, accounts] = await Promise.all([this.store.list("published"), this.store.instagramAccounts()]);
+    return analyzeInstagramGrowth(contents, accounts, options, now);
   }
 
   async instagramMetrics() {

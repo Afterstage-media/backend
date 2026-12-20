@@ -273,11 +273,15 @@ const timer = setInterval(
         if (hour !== metricsHour) {
           metricsHour = hour;
           const refreshed = await manager.refreshRecentInstagramMetrics(+now);
-          if (refreshed.refreshed || refreshed.failed)
-            log(refreshed.failed ? "warn" : "info", "instagram_metrics_refreshed", {
-              correlationId: `instagram-metrics:${now.toISOString()}`,
-              ...refreshed,
-            });
+          if (refreshed.refreshed || refreshed.failed || refreshed.accountStatus === "failed")
+            log(
+              refreshed.failed || refreshed.accountStatus === "failed" ? "warn" : "info",
+              "instagram_metrics_refreshed",
+              {
+                correlationId: `instagram-metrics:${now.toISOString()}`,
+                ...refreshed,
+              },
+            );
         }
         if (socialTemplates && editorialDay !== day && time >= "10:00") {
           const result = await prepareInstagramEditorial(manager, press, socialTemplates, now);

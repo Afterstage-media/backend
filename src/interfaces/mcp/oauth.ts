@@ -652,6 +652,7 @@ const scopeLabel = (scope: string) =>
     "platform:read": "Leer operaciones de plataforma",
     "platform:write": "Gestionar operaciones de plataforma",
     "instagram:publish": "Publicar y recompartir en Instagram",
+    "instagram:metrics": "Consultar métricas de Instagram",
   })[scope] ?? scope;
 
 export class McpOAuthProvider implements OAuthServerProvider {
