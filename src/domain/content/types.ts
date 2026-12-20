@@ -165,6 +165,7 @@ export type ContentItem = ContentInput & {
   nextAttemptAt: string | null;
   containerId: string | null;
   publishedMediaId: string | null;
+  instagramDailyExtraReason?: string;
   instagramPublicationState?: "attempting" | "uncertain" | "published" | null;
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;
@@ -200,6 +201,7 @@ export type InstagramAccountObservation = {
 
 export type Database = {
   contents: ContentItem[];
+  instagramDailyQuotas?: Record<string, string>;
   instagramAccountObservations?: InstagramAccountObservation[];
 };
 
