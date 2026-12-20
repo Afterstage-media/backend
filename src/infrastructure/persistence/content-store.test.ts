@@ -81,3 +81,45 @@ test("persiste una sola notificación por revisión de preview editorial elegibl
   assert.notEqual(revised?.publicationEvents?.[0]?.id, revised?.publicationEvents?.[1]?.id);
   assert.equal((await new ContentStore(directory).get(created.id))?.publicationEvents?.length, 2);
 });
+
+test("conserva observaciones concurrentes y deduplica la cuenta por hora", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-growth-store-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const stores = [new ContentStore(directory), new ContentStore(directory)];
+  const post = await stores[0]!.create(contentInputSchema.parse({ title: "Observaciones" }));
+  await stores[0]!.update(post.id, { remoteIds: { instagram: "media" } });
+  const publishedAt = "2026-12-19T00:00:00.000Z";
+  const metrics = {
+    likes: 0,
+    comments: 0,
+    saves: 0,
+    shares: 0,
+    reach: 10,
+    impressions: 0,
+    plays: 0,
+    totalInteractions: 0,
+    observed: ["reach" as const],
+    fetchedAt: "2026-12-19T02:00:00.000Z",
+  };
+  await Promise.all(
+    stores.map((store, index) =>
+      store.recordInstagramMetrics(post.id, {
+        mediaId: "media",
+        publishedAt,
+        metrics: { ...metrics, fetchedAt: `2026-12-19T0${index + 2}:00:00.000Z` },
+      }),
+    ),
+  );
+  assert.equal((await stores[0]!.get(post.id))!.instagramMetricObservations!.length, 2);
+  assert.equal(await stores[0]!.recordInstagramMetrics(post.id, { mediaId: "other", publishedAt, metrics }), false);
+  await Promise.all(
+    stores.map((store) =>
+      store.recordInstagramAccount({
+        accountId: "account",
+        followers: 10,
+        fetchedAt: "2026-12-19T02:30:00.000Z",
+      }),
+    ),
+  );
+  assert.equal((await stores[0]!.instagramAccounts()).length, 1);
+});

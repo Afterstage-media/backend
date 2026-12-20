@@ -261,6 +261,7 @@ export class MongoContentStore implements ContentRepository {
   constructor(
     private readonly collection: Collection<MongoRecord>,
     private readonly instagramRepostOperations: Collection<MongoRecord>,
+    private readonly instagramAccountObservations: Collection<MongoRecord>,
   ) {}
 
   async init() {
@@ -270,6 +271,7 @@ export class MongoContentStore implements ContentRepository {
       this.collection.createIndex({ scheduledAt: 1, status: 1 }),
       this.collection.createIndex({ idempotencyKey: 1 }, { unique: true, sparse: true }),
       this.collection.createIndex({ "publicationEvents.name": 1, _id: 1 }),
+      this.instagramAccountObservations.createIndex({ fetchedAt: 1 }),
       this.instagramRepostOperations.createIndex(
         { resourceKey: 1, status: 1 },
         { unique: true, partialFilterExpression: { status: "pending" } },
@@ -401,6 +403,7 @@ export class MongoContentStore implements ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -435,6 +438,7 @@ export class MongoContentStore implements ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -445,6 +449,62 @@ export class MongoContentStore implements ContentRepository {
     });
     const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
     return result.matchedCount === 1 ? this.get(id) : undefined;
+  }
+
+  async recordInstagramMetrics(
+    id: string,
+    observation: import("../../domain/content/types.js").InstagramMetricObservation,
+  ): Promise<boolean> {
+    // Append and update the latest value atomically, including out-of-order refreshes.
+    const result = await this.collection.updateOne(
+      {
+        _id: id,
+        "remoteIds.instagram": observation.mediaId,
+        "instagramMetricObservations.metrics.fetchedAt": { $ne: observation.metrics.fetchedAt },
+      },
+      [
+        {
+          $set: {
+            instagramMetrics: {
+              $cond: [
+                {
+                  $gte: [{ $literal: observation.metrics.fetchedAt }, { $ifNull: ["$instagramMetrics.fetchedAt", ""] }],
+                },
+                { $literal: observation.metrics },
+                "$instagramMetrics",
+              ],
+            },
+            instagramMetricObservations: {
+              $slice: [
+                { $concatArrays: [{ $ifNull: ["$instagramMetricObservations", []] }, { $literal: [observation] }] },
+                -48,
+              ],
+            },
+          },
+        },
+      ] as never,
+    );
+    return result.matchedCount === 1;
+  }
+
+  async recordInstagramAccount(
+    observation: import("../../domain/content/types.js").InstagramAccountObservation,
+  ): Promise<void> {
+    const key = observation.accountId + ":" + observation.fetchedAt.slice(0, 13);
+    try {
+      await this.instagramAccountObservations.updateOne({ _id: key }, { $setOnInsert: observation }, { upsert: true });
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+    }
+    const cutoff = new Date(Date.parse(observation.fetchedAt) - 35 * 86_400_000).toISOString();
+    await this.instagramAccountObservations.deleteMany({ fetchedAt: { $lt: cutoff } });
+  }
+
+  async instagramAccounts(): Promise<import("../../domain/content/types.js").InstagramAccountObservation[]> {
+    const documents = await this.instagramAccountObservations.find().sort({ fetchedAt: 1 }).toArray();
+    return documents.map(
+      ({ _id: _ignored, ...entry }) => entry as import("../../domain/content/types.js").InstagramAccountObservation,
+    );
   }
 
   async remove(id: string): Promise<boolean> {
@@ -1133,6 +1193,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
   const content = new MongoContentStore(
     db.collection<MongoRecord>("contents"),
     db.collection<MongoRecord>("content_instagram_repost_operations"),
+    db.collection<MongoRecord>("instagram_account_observations"),
   );
   const press = new MongoPressStore(db);
   const platform = new MongoPlatformStore(db);

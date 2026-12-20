@@ -82,6 +82,7 @@ test("publica metadata OAuth y desafía una llamada MCP sin credenciales", async
         "platform:read",
         "platform:write",
         "instagram:publish",
+        "instagram:metrics",
         "bug_reports:read",
         "bug_reports:write",
         "bug_reports:admin",

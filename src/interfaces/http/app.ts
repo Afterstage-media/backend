@@ -2522,6 +2522,15 @@ export const createApp = async (
     const input = z.object({ dryRun: z.boolean().default(false) }).parse(request.body ?? {});
     response.json(await manager.refreshInstagramMetrics(String(request.params.id), input.dryRun));
   });
+  app.get("/api/metrics/instagram/growth", requirePermission("instagram:metrics"), async (request, response) => {
+    const query = z
+      .object({
+        days: z.coerce.number().int().min(1).max(35).default(30),
+        limit: z.coerce.number().int().min(1).max(100).default(50),
+      })
+      .parse(request.query);
+    response.json(await manager.instagramGrowth(query));
+  });
   app.get("/api/metrics/instagram", requirePermission("instagram:metrics"), async (_request, response) =>
     response.json(await manager.instagramMetrics()),
   );

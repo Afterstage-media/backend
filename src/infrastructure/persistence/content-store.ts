@@ -8,6 +8,8 @@ import {
   type ContentPatch,
   type ContentStatus,
   type Database,
+  type InstagramMetricObservation,
+  type InstagramAccountObservation,
   slugify,
 } from "../../domain/content/types.js";
 
@@ -32,6 +34,7 @@ export interface ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -51,9 +54,13 @@ export interface ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined>;
+  recordInstagramMetrics(id: string, observation: InstagramMetricObservation): Promise<boolean>;
+  recordInstagramAccount(observation: InstagramAccountObservation): Promise<void>;
+  instagramAccounts(): Promise<InstagramAccountObservation[]>;
   remove(id: string): Promise<boolean>;
   claimForPublishing(id: string): Promise<ContentItem | undefined>;
   markInstagramPublishAttempt(id: string): Promise<boolean>;
@@ -90,6 +97,7 @@ export class ContentStore implements ContentRepository {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<Database>;
       return {
+        instagramAccountObservations: parsed.instagramAccountObservations ?? [],
         contents: (parsed.contents ?? []).map((item) => ({
           ...item,
           attempts: item.attempts ?? 0,
@@ -215,6 +223,7 @@ export class ContentStore implements ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -252,6 +261,7 @@ export class ContentStore implements ContentRepository {
           | "publishedMediaId"
           | "instagramPublicationState"
           | "instagramMetrics"
+          | "instagramMediaPublishedAt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -271,6 +281,47 @@ export class ContentStore implements ContentRepository {
       await this.write(database);
       return updated;
     });
+  }
+
+  async recordInstagramMetrics(id: string, observation: InstagramMetricObservation): Promise<boolean> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const item = database.contents.find(
+        (entry) => entry.id === id && entry.remoteIds.instagram === observation.mediaId,
+      );
+      if (!item) return false;
+      const history = item.instagramMetricObservations ?? [];
+      if (
+        !history.some(
+          (entry) => entry.mediaId === observation.mediaId && entry.metrics.fetchedAt === observation.metrics.fetchedAt,
+        )
+      ) {
+        item.instagramMetricObservations = [...history, observation]
+          .sort((a, b) => a.metrics.fetchedAt.localeCompare(b.metrics.fetchedAt))
+          .slice(-48);
+      }
+      if (!item.instagramMetrics || item.instagramMetrics.fetchedAt <= observation.metrics.fetchedAt)
+        item.instagramMetrics = observation.metrics;
+      await this.write(database);
+      return true;
+    });
+  }
+
+  async recordInstagramAccount(observation: InstagramAccountObservation): Promise<void> {
+    await this.serialize(async () => {
+      const database = await this.read();
+      const hour = observation.fetchedAt.slice(0, 13);
+      const history = database.instagramAccountObservations ?? [];
+      if (!history.some((entry) => entry.accountId === observation.accountId && entry.fetchedAt.slice(0, 13) === hour))
+        history.push(observation);
+      const cutoff = Date.parse(observation.fetchedAt) - 35 * 86_400_000;
+      database.instagramAccountObservations = history.filter((entry) => Date.parse(entry.fetchedAt) >= cutoff);
+      await this.write(database);
+    });
+  }
+
+  async instagramAccounts(): Promise<InstagramAccountObservation[]> {
+    return (await this.read()).instagramAccountObservations ?? [];
   }
 
   async remove(id: string): Promise<boolean> {

@@ -37,7 +37,7 @@ const authInfo = (roles: string[]) => ({
     "platform:read",
     "platform:write",
   ],
-  extra: { userId: "editor-1", roles, permissions: [] },
+  extra: { userId: "editor-1", roles, permissions: [] as string[] },
 });
 
 test("expone contratos de salida como objetos y aplica filtros, límites y roles MCP", async (context) => {
@@ -210,6 +210,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "listar_reemplazos",
         "modificar_nota",
         "actualizar_contacto",
+        "analizar_crecimiento_instagram",
         "obtener_estadisticas",
         "obtener_nota",
         "obtener_versiones_deployadas",
@@ -879,6 +880,16 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     );
 
     currentAuth = authInfo(["editor"]);
+    const forbiddenGrowth = await client.callTool({ name: "analizar_crecimiento_instagram", arguments: {} });
+    assert.equal(forbiddenGrowth.isError, true);
+    currentAuth = {
+      ...authInfo(["editor"]),
+      extra: { userId: "editor-1", roles: ["editor"], permissions: ["instagram:metrics"] },
+    };
+    const growth = await client.callTool({ name: "analizar_crecimiento_instagram", arguments: { days: 7 } });
+    assert.equal(growth.isError, undefined);
+    assert.equal((growth.structuredContent as { days: number }).days, 7);
+    currentAuth = authInfo(["editor"]);
     const stateChange = await client.callTool({
       name: "cambiar_estado_nota",
       arguments: { id: firstNote.id, status: "review" },
@@ -930,6 +941,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "actualizar_nota",
         "actualizar_ruta_correo",
         "agregar_imagenes_nota",
+        "analizar_crecimiento_instagram",
         "buscar_directorio",
         "buscar_fotos_instagram",
         "cambiar_estado_nota",

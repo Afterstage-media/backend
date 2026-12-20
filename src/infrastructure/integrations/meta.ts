@@ -87,6 +87,16 @@ export class MetaPublisher {
     };
   }
 
+  async getInstagramAccountObservation(): Promise<
+    import("../../domain/content/types.js").InstagramAccountObservation | null
+  > {
+    const { accountId, accessToken, host } = await this.instagramCredentials();
+    const result = await graphGet(`${encodeURIComponent(accountId)}?fields=followers_count`, accessToken, host);
+    const followers = result.followers_count;
+    if (typeof followers !== "number" || !Number.isSafeInteger(followers) || followers < 0) return null;
+    return { accountId, followers, fetchedAt: new Date().toISOString() };
+  }
+
   async getInstagramMetrics(
     mediaId: string,
     dryRun = false,
@@ -108,14 +118,27 @@ export class MetaPublisher {
     const { accessToken: token, host } = await this.instagramCredentials(false);
     const query = type === "story" ? "reach" : "reach,saved,shares,likes,comments,total_interactions";
     const resource = `${encodeURIComponent(mediaId)}/insights?metric=`;
-    let result;
+    type Insight = { name?: string; values?: Array<{ value?: number }>; total_value?: { value?: number } };
+    let values: Insight[];
     try {
-      result = await graphGet(resource + query, token, host);
+      const result = await graphGet(resource + query, token, host);
+      values = (result.data as Insight[] | undefined) ?? [];
     } catch (error) {
       if (type === "story") throw error;
-      result = await graphGet(resource + "reach", token, host);
+      // Some formats or permissions reject a combined request. Confirm reach first so
+      // authentication failures do not trigger additional requests.
+      const reach = await graphGet(resource + "reach", token, host);
+      values = (reach.data as Insight[] | undefined) ?? [];
+      const other = await Promise.allSettled(
+        ["saved", "shares", "likes", "comments", "total_interactions"].map((name) =>
+          graphGet(resource + name, token, host),
+        ),
+      );
+      for (const entry of other) {
+        if (entry.status === "fulfilled") values.push(...((entry.value.data as Insight[] | undefined) ?? []));
+      }
     }
-    const values = (result.data as Array<{ name?: string; values?: Array<{ value?: number }> }> | undefined) ?? [];
+    const valueOf = (entry: Insight | undefined) => entry?.values?.[0]?.value ?? entry?.total_value?.value;
     const names = {
       likes: "likes",
       comments: "comments",
@@ -127,10 +150,12 @@ export class MetaPublisher {
       totalInteractions: "total_interactions",
     } as const;
     const observed = (Object.keys(names) as (keyof typeof names)[]).filter((name) =>
-      values.some((entry) => entry.name === names[name] && Number.isFinite(entry.values?.[0]?.value)),
+      values.some(
+        (entry) => entry.name === names[name] && Number.isFinite(valueOf(entry)) && (valueOf(entry) ?? -1) >= 0,
+      ),
     );
     if (!observed.length) throw new Error("Meta no devolvió métricas para esta publicación");
-    const metric = (name: string) => values.find((entry) => entry.name === name)?.values?.[0]?.value ?? 0;
+    const metric = (name: string) => valueOf(values.find((entry) => entry.name === name)) ?? 0;
     return {
       likes: metric("likes"),
       comments: metric("comments"),

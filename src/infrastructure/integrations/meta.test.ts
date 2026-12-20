@@ -287,3 +287,26 @@ test("propaga errores de Meta al consultar insights", async () => {
     else process.env.META_ACCESS_TOKEN = oldToken;
   }
 });
+
+test("lee seguidores sólo cuando Meta devuelve un conteo válido", async () => {
+  const oldToken = process.env.META_ACCESS_TOKEN;
+  const oldAccount = process.env.META_INSTAGRAM_ACCOUNT_ID;
+  const oldFetch = globalThis.fetch;
+  process.env.META_ACCESS_TOKEN = "token";
+  process.env.META_INSTAGRAM_ACCOUNT_ID = "account";
+  try {
+    globalThis.fetch = (async (input) => {
+      assert.match(String(input), /account\?fields=followers_count/);
+      return Response.json({ followers_count: 123 });
+    }) as typeof fetch;
+    assert.equal((await new MetaPublisher().getInstagramAccountObservation())?.followers, 123);
+    globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+    assert.equal(await new MetaPublisher().getInstagramAccountObservation(), null);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldToken === undefined) delete process.env.META_ACCESS_TOKEN;
+    else process.env.META_ACCESS_TOKEN = oldToken;
+    if (oldAccount === undefined) delete process.env.META_INSTAGRAM_ACCOUNT_ID;
+    else process.env.META_INSTAGRAM_ACCOUNT_ID = oldAccount;
+  }
+});

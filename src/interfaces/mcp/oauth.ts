@@ -34,6 +34,7 @@ export const mcpScopes = [
   "platform:read",
   "platform:write",
   "instagram:publish",
+  "instagram:metrics",
   "bug_reports:read",
   "bug_reports:write",
   "bug_reports:admin",
@@ -59,6 +60,7 @@ export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
   "bug_reports:write": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
   "bug_reports:admin": ["admin"],
   "instagram:publish": ["admin", "editor", "social"],
+  "instagram:metrics": ["admin", "editor", "press", "auditor", "social"],
 };
 
 type PendingAuthorization = {
@@ -687,6 +689,7 @@ const scopeLabel = (scope: string) =>
     "platform:read": "Leer operaciones de plataforma",
     "platform:write": "Gestionar operaciones de plataforma",
     "instagram:publish": "Publicar y recompartir en Instagram",
+    "instagram:metrics": "Consultar métricas de Instagram",
   })[scope] ?? scope;
 
 export class McpOAuthProvider implements OAuthServerProvider {
