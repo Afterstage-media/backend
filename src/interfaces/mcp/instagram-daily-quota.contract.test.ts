@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ContentManager } from "../../application/content-manager.js";
+import { ContentStore } from "../../infrastructure/persistence/content-store.js";
+import type { MetaPublisher } from "../../infrastructure/integrations/meta.js";
+import type { AiWriter } from "../../infrastructure/integrations/ai.js";
+import { PressManager } from "../../application/press-manager.js";
+import { PressStore } from "../../infrastructure/persistence/press-store.js";
+import { DirectoryManager } from "../../application/directory-manager.js";
+import { DirectoryStore } from "../../infrastructure/persistence/directory-store.js";
+import { createRemoteMcpServer } from "./remote.js";
+
+test("MCP cuenta publicaciones anteriores y programadas, autoriza extras explícitos y serializa carreras", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "afterstage-quota-contract-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  let sends = 0;
+  const publisher = {
+    publish: async (
+      _item: unknown,
+      _dry: boolean,
+      _container: unknown,
+      attempt: () => Promise<void>,
+      success: (id: string) => Promise<void>,
+    ) => {
+      sends++;
+      await attempt();
+      const id = `fixture-media-${sends}`;
+      await success(id);
+      return { instagram: id };
+    },
+  } as unknown as MetaPublisher;
+  const store = new ContentStore(dir);
+  const manager = new ContentManager(store, {} as AiWriter, publisher);
+  const make = async (title: string) => {
+    const item = await manager.create({
+      title,
+      type: "post",
+      channels: ["instagram"],
+      assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+    });
+    await manager.update(item.id, { status: "review" });
+    return manager.update(item.id, { status: "approved" });
+  };
+  const server = createRemoteMcpServer(
+    manager,
+    new PressManager(new PressStore(dir)),
+    new DirectoryManager(new DirectoryStore(dir)),
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) =>
+    send(message, {
+      ...options,
+      authInfo: {
+        token: "fixture",
+        clientId: "fixture",
+        scopes: ["instagram:publish", "notes:read"],
+        extra: { userId: "admin-fixture", roles: ["admin"], permissions: [] },
+      },
+    });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "quota-fixture", version: "1" });
+  await client.connect(clientTransport);
+  context.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const publish = (id: string, extra: Record<string, unknown> = {}) =>
+    client.callTool({
+      name: "publicar_nota_instagram",
+      arguments: { id, confirmManualPublication: true, ...extra },
+    });
+
+  const scheduled = await make("Noticia programada");
+  await store.update(scheduled.id, { status: "scheduled", scheduledAt: new Date().toISOString() });
+  const competing = await make("Noticia que espera");
+  assert.equal((await publish(competing.id)).isError, true);
+  assert.equal(sends, 0);
+  await store.remove(scheduled.id);
+
+  const manual = await make("Publicación manual anterior");
+  await store.update(manual.id, {
+    status: "published",
+    publishedAt: new Date().toISOString(),
+    remoteIds: { instagram: "historical-media" },
+    instagramPublicationState: "published",
+  });
+  const second = await make("Segunda noticia distinta");
+  assert.equal((await publish(second.id)).isError, true);
+  assert.equal(sends, 0);
+  assert.equal((await publish(second.id, { confirmExtraPublication: true })).isError, true);
+  assert.equal(sends, 0);
+  assert.equal(
+    (
+      await publish(second.id, {
+        confirmExtraPublication: true,
+        extraReason: "Noticia distinta autorizada por la mesa",
+      })
+    ).isError,
+    undefined,
+  );
+  assert.equal(sends, 1);
+  assert.equal((await publish(second.id)).isError, true);
+  assert.equal(sends, 1);
+});
+
+test("dos publicaciones distintas compiten por un único cupo desde MCP", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "afterstage-quota-race-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  let sends = 0;
+  const publisher = {
+    publish: async (
+      _item: unknown,
+      _dry: boolean,
+      _container: unknown,
+      attempt: () => Promise<void>,
+      success: (id: string) => Promise<void>,
+    ) => {
+      sends++;
+      await attempt();
+      await success("race-media");
+      return { instagram: "race-media" };
+    },
+  } as unknown as MetaPublisher;
+  const store = new ContentStore(dir);
+  const manager = new ContentManager(store, {} as AiWriter, publisher);
+  const ids: string[] = [];
+  for (const title of ["Primera noticia", "Segunda noticia"]) {
+    const item = await manager.create({
+      title,
+      type: "post",
+      channels: ["instagram"],
+      assets: [{ id: "asset", url: "https://example.test/image.jpg", altText: "", credit: "" }],
+    });
+    await manager.update(item.id, { status: "review" });
+    await manager.update(item.id, { status: "approved" });
+    ids.push(item.id);
+  }
+  const server = createRemoteMcpServer(
+    manager,
+    new PressManager(new PressStore(dir)),
+    new DirectoryManager(new DirectoryStore(dir)),
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const send = ct.send.bind(ct);
+  ct.send = (message, options) =>
+    send(message, {
+      ...options,
+      authInfo: {
+        token: "fixture",
+        clientId: "fixture",
+        scopes: ["instagram:publish", "notes:read"],
+        extra: { userId: "admin-fixture", roles: ["admin"], permissions: [] },
+      },
+    });
+  await server.connect(st);
+  const client = new Client({ name: "quota-fixture", version: "1" });
+  await client.connect(ct);
+  context.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const results = await Promise.all(
+    ids.map((id) =>
+      client.callTool({
+        name: "publicar_nota_instagram",
+        arguments: { id, confirmManualPublication: true },
+      }),
+    ),
+  );
+  assert.equal(results.filter((result) => !result.isError).length, 1);
+  assert.equal(sends, 1);
+});

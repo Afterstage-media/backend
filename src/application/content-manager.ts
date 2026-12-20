@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { argentinaFeedDay, isInstagramFeed, regularFeedOccupant } from "../domain/content/instagram-daily-quota.js";
 import {
   isPreparationOnlyStory,
   validEditorialReserve,
@@ -46,6 +47,13 @@ import type { EditorialPressImage } from "../infrastructure/integrations/editori
 import { MediaAssetService } from "../infrastructure/integrations/media-storage.js";
 import { SocialTemplateRenderer } from "../infrastructure/integrations/social-template-renderer.js";
 import { OpenverseClient } from "../infrastructure/integrations/openverse.js";
+
+export class InstagramDailyQuotaError extends Error {
+  constructor() {
+    super("El cupo regular de Instagram de hoy ya está ocupado. Un extra requiere autorización explícita y motivo.");
+    this.name = "InstagramDailyQuotaError";
+  }
+}
 
 export class DuplicateContentError extends Error {
   constructor(readonly matches: DuplicateMatch[]) {
@@ -1733,11 +1741,25 @@ export class ContentManager {
     return this.publish(id);
   }
 
-  async publishInstagramOnAdminDecision(id: string): Promise<ContentItem> {
-    return this.publishContent(id, false, true);
+  async dailyInstagramOccupant(day: string): Promise<ContentItem | undefined> {
+    return regularFeedOccupant(await this.store.list(), day);
   }
 
-  private async publishContent(id: string, dryRun: boolean, hasAdminDecision: boolean): Promise<ContentItem> {
+  async publishInstagramOnAdminDecision(id: string, extraReason?: string): Promise<ContentItem> {
+    return this.publishContent(id, false, true, extraReason);
+  }
+
+  private async publishContent(
+    id: string,
+    dryRun: boolean,
+    hasAdminDecision: boolean,
+    extraReason?: string,
+  ): Promise<ContentItem> {
+    if (
+      extraReason !== undefined &&
+      (!hasAdminDecision || extraReason.trim().length < 10 || extraReason.trim().length > 500)
+    )
+      throw new Error("Un extra requiere autorización administrativa y un motivo de 10 a 500 caracteres");
     const current = await this.required(id);
     if (current.status === "published" && current.channels.includes("instagram") && current.remoteIds.instagram) {
       throw new InstagramPublicationGuardError("already_published");
@@ -1777,7 +1799,7 @@ export class ContentManager {
       await this.publisher.publish(current, true);
       return current;
     }
-    const claimed = await this.store.claimForPublishing(id);
+    const claimed = await this.store.claimForPublishing(id, extraReason?.trim());
     if (!claimed) {
       const latest = await this.required(id);
       if (latest.status === "published" && latest.remoteIds.instagram) {
@@ -1795,6 +1817,16 @@ export class ContentManager {
       }
       if (latest.status === "publishing") throw new InstagramPublicationGuardError("in_progress");
       throw new Error("La publicación ya está en proceso o no se puede reclamar");
+    }
+    const quotaDay =
+      isInstagramFeed(claimed) && !claimed.instagramDailyExtraReason ? argentinaFeedDay(new Date()) : undefined;
+    if (quotaDay) {
+      try {
+        if (!(await this.store.claimInstagramDailyQuota(quotaDay, id))) throw new InstagramDailyQuotaError();
+      } catch (error) {
+        await this.store.updateIfStatus(id, "publishing", { status: current.status });
+        throw error;
+      }
     }
     try {
       const remote = await this.publisher.publish(
@@ -1860,6 +1892,7 @@ export class ContentManager {
         attempts,
         lastError: safeMessage,
       });
+      if (quotaDay && !outcomeUnsafe) await this.store.releaseInstagramDailyQuota(quotaDay, id);
       if (outcomeUnsafe) {
         throw new InstagramPublicationGuardError(instagramState === "published" ? "already_published" : "uncertain");
       }
@@ -2023,6 +2056,14 @@ export class ContentManager {
       try {
         await this.publish(item.id);
       } catch (error) {
+        if (error instanceof InstagramDailyQuotaError) {
+          await this.store.updateIfStatus(item.id, item.status, {
+            status: "failed",
+            scheduledAt: null,
+            nextAttemptAt: null,
+            lastError: error.message,
+          });
+        }
         console.error(`No se pudo publicar ${item.id}:`, (error as Error).message);
       }
     }

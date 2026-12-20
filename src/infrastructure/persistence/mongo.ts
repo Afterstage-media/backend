@@ -1,3 +1,4 @@
+import { regularFeedOccupant, regularFeedDay } from "../../domain/content/instagram-daily-quota.js";
 import { randomUUID } from "node:crypto";
 import { publicationReadyEventFor } from "../../domain/content/publication-events.js";
 import { MongoClient, type Collection, type Db } from "mongodb";
@@ -268,6 +269,7 @@ export class MongoContentStore implements ContentRepository {
     private readonly collection: Collection<MongoRecord>,
     private readonly instagramRepostOperations: Collection<MongoRecord>,
     private readonly instagramAccountObservations: Collection<MongoRecord>,
+    private readonly instagramDailyQuotas: Collection<MongoRecord>,
   ) {}
 
   async init() {
@@ -517,7 +519,40 @@ export class MongoContentStore implements ContentRepository {
     return (await this.collection.deleteOne({ _id: id })).deletedCount === 1;
   }
 
-  async claimForPublishing(id: string): Promise<ContentItem | undefined> {
+  async claimInstagramDailyQuota(day: string, id: string): Promise<boolean> {
+    const occupant = regularFeedOccupant(await this.list(), day);
+    if (occupant && occupant.id !== id) return false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const quota = await this.instagramDailyQuotas.findOne({ _id: day });
+      if (quota) {
+        if (quota.ownerId === id) return true;
+        const owner = await this.get(String(quota.ownerId));
+        if (
+          owner &&
+          (owner.status === "publishing" ||
+            owner.instagramPublicationState === "attempting" ||
+            owner.instagramPublicationState === "uncertain" ||
+            regularFeedDay(owner) === day)
+        )
+          return false;
+        await this.instagramDailyQuotas.deleteOne({ _id: day, ownerId: quota.ownerId });
+        continue;
+      }
+      try {
+        await this.instagramDailyQuotas.insertOne({ _id: day, ownerId: id });
+        return true;
+      } catch (error) {
+        if ((error as { code?: number }).code !== 11000) throw error;
+      }
+    }
+    return false;
+  }
+
+  async releaseInstagramDailyQuota(day: string, id: string): Promise<void> {
+    await this.instagramDailyQuotas.deleteOne({ _id: day, ownerId: id });
+  }
+
+  async claimForPublishing(id: string, extraReason?: string): Promise<ContentItem | undefined> {
     const result = await this.collection.findOneAndUpdate(
       {
         _id: id,
@@ -525,7 +560,11 @@ export class MongoContentStore implements ContentRepository {
         $or: [{ instagramPublicationState: null }, { instagramPublicationState: { $exists: false } }],
       },
       {
-        $set: { status: "publishing", updatedAt: timestamps() },
+        $set: {
+          status: "publishing",
+          updatedAt: timestamps(),
+          ...(extraReason ? { instagramDailyExtraReason: extraReason } : {}),
+        },
         $setOnInsert: { attempts: 0 },
       },
       { returnDocument: "after" },
@@ -1250,6 +1289,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     db.collection<MongoRecord>("contents"),
     db.collection<MongoRecord>("content_instagram_repost_operations"),
     db.collection<MongoRecord>("instagram_account_observations"),
+    db.collection<MongoRecord>("instagram_daily_quotas"),
   );
   const press = new MongoPressStore(db);
   const platform = new MongoPlatformStore(db);

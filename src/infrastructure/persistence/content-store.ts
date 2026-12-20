@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { regularFeedOccupant, regularFeedDay } from "../../domain/content/instagram-daily-quota.js";
 import { withPublicationReadyEvent } from "../../domain/content/publication-events.js";
 import {
   type ContentInput,
@@ -62,7 +63,9 @@ export interface ContentRepository {
   recordInstagramAccount(observation: InstagramAccountObservation): Promise<void>;
   instagramAccounts(): Promise<InstagramAccountObservation[]>;
   remove(id: string): Promise<boolean>;
-  claimForPublishing(id: string): Promise<ContentItem | undefined>;
+  claimForPublishing(id: string, extraReason?: string): Promise<ContentItem | undefined>;
+  claimInstagramDailyQuota(day: string, id: string): Promise<boolean>;
+  releaseInstagramDailyQuota(day: string, id: string): Promise<void>;
   markInstagramPublishAttempt(id: string): Promise<boolean>;
   recordInstagramPublishSuccess(id: string, mediaId: string): Promise<void>;
   beginInstagramRepost(key: string, resourceKey: string, requestHash: string): Promise<IdempotentOperationResult>;
@@ -97,6 +100,7 @@ export class ContentStore implements ContentRepository {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<Database>;
       return {
+        instagramDailyQuotas: parsed.instagramDailyQuotas ?? {},
         instagramAccountObservations: parsed.instagramAccountObservations ?? [],
         contents: (parsed.contents ?? []).map((item) => ({
           ...item,
@@ -335,7 +339,40 @@ export class ContentStore implements ContentRepository {
     });
   }
 
-  async claimForPublishing(id: string): Promise<ContentItem | undefined> {
+  async claimInstagramDailyQuota(day: string, id: string): Promise<boolean> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const quotas = (database.instagramDailyQuotas ??= {});
+      const occupant = regularFeedOccupant(database.contents, day);
+      if (occupant && occupant.id !== id) return false;
+      const owner = quotas[day];
+      if (owner && owner !== id) {
+        const item = database.contents.find((entry) => entry.id === owner);
+        if (
+          item &&
+          (item.status === "publishing" ||
+            item.instagramPublicationState === "attempting" ||
+            item.instagramPublicationState === "uncertain" ||
+            regularFeedDay(item) === day)
+        )
+          return false;
+      }
+      quotas[day] = id;
+      await this.write(database);
+      return true;
+    });
+  }
+
+  async releaseInstagramDailyQuota(day: string, id: string): Promise<void> {
+    await this.serialize(async () => {
+      const database = await this.read();
+      if (database.instagramDailyQuotas?.[day] !== id) return;
+      delete database.instagramDailyQuotas[day];
+      await this.write(database);
+    });
+  }
+
+  async claimForPublishing(id: string, extraReason?: string): Promise<ContentItem | undefined> {
     return this.serialize(async () => {
       const database = await this.read();
       const index = database.contents.findIndex(
@@ -349,6 +386,7 @@ export class ContentStore implements ContentRepository {
       const updated = {
         ...current,
         status: "publishing" as const,
+        ...(extraReason ? { instagramDailyExtraReason: extraReason } : {}),
         attempts: current.attempts ?? 0,
         updatedAt: new Date().toISOString(),
       };

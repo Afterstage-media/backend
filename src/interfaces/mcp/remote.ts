@@ -2315,19 +2315,23 @@ export const createRemoteMcpServer = (
     {
       title: "Publicar ahora en Instagram por decisión del administrador",
       description:
-        "Publica una única nota aprobada o fallida destinada solo a Instagram. Usá esta acción únicamente si un administrador ordenó publicar esa pieza específica. La información de procedencia y crédito queda en la ficha, pero la revisión de derechos no bloquea el envío. No habilita reintentos automáticos.",
+        "Publica una única nota aprobada o fallida destinada solo a Instagram. Usá esta acción únicamente si un administrador ordenó publicar esa pieza específica. La información de procedencia y crédito queda en la ficha, pero la revisión de derechos no bloquea el envío. No habilita reintentos automáticos. Para un extra autorizado, incluí confirmExtraPublication y extraReason.",
       inputSchema: {
         id: z.string().trim().min(1).max(180),
         confirmManualPublication: z.literal(true),
+        confirmExtraPublication: z.literal(true).optional(),
+        extraReason: z.string().trim().min(10).max(500).optional(),
       },
       outputSchema: noteOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
     },
-    async ({ id }, extra) => {
+    async ({ id, confirmExtraPublication, extraReason }, extra) => {
+      if (Boolean(confirmExtraPublication) !== Boolean(extraReason))
+        throw new Error("Un extra requiere confirmación explícita y motivo");
       const actor = authFromExtra(extra, "instagram:publish", ["admin"]);
       log("info", "instagram_manual_publish", { contentId: id, actorId: actor.userId, assetReviewUnchanged: true });
-      const note = await manager.publishInstagramOnAdminDecision(id);
+      const note = await manager.publishInstagramOnAdminDecision(id, extraReason);
       return textResult({ ...publicNote(note), updatedBy: actor.userId });
     },
   );

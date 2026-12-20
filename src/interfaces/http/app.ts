@@ -10,6 +10,7 @@ import {
   ContentManager,
   DuplicateContentError,
   InstagramPublicationGuardError,
+  InstagramDailyQuotaError,
 } from "../../application/content-manager.js";
 import { PlatformManager } from "../../application/platform-manager.js";
 import { contentStatuses, type ContentItem } from "../../domain/content/types.js";
@@ -2580,11 +2581,28 @@ export const createApp = async (
     response.json(await manager.generate(String(request.params.id), input.kind, input.instructions));
   });
   app.post("/api/content/:id/publish", requireRole("admin", "editor", "social"), async (request, response) => {
-    const input = z.object({ dryRun: z.boolean().default(false) }).parse(request.body ?? {});
+    const input = z
+      .object({
+        dryRun: z.boolean().default(false),
+        confirmExtraPublication: z.literal(true).optional(),
+        extraReason: z.string().trim().min(10).max(500).optional(),
+      })
+      .refine((v) => Boolean(v.confirmExtraPublication) === Boolean(v.extraReason))
+      .parse(request.body ?? {});
     const current = await manager.required(String(request.params.id));
     const actor = (request as typeof request & { actor?: import("./security.js").Actor }).actor;
     if (current.channels.includes("instagram") && (!actor || !hasPermission(actor, "instagram:publish"))) {
       response.status(403).json({ error: "Se requiere el permiso instagram:publish" });
+      return;
+    }
+    if (
+      input.extraReason &&
+      (!actor?.roles.includes("admin") ||
+        input.dryRun ||
+        current.channels.length !== 1 ||
+        current.channels[0] !== "instagram")
+    ) {
+      response.status(403).json({ error: "Un extra requiere una decisión administrativa para Instagram" });
       return;
     }
     if (
@@ -2594,7 +2612,7 @@ export const createApp = async (
       current.channels[0] === "instagram"
     ) {
       await audit(request, "instagram_manual_publish", { contentId: current.id, assetReviewUnchanged: true });
-      response.json(await manager.publishInstagramOnAdminDecision(current.id));
+      response.json(await manager.publishInstagramOnAdminDecision(current.id, input.extraReason));
       return;
     }
     response.json(await manager.publish(current.id, input.dryRun));
@@ -2975,7 +2993,9 @@ export const createApp = async (
     const status =
       error instanceof SessionVerificationUnavailable
         ? 503
-        : error instanceof SocialSeriesConflictError || error instanceof InstagramPublicationGuardError
+        : error instanceof SocialSeriesConflictError ||
+            error instanceof InstagramPublicationGuardError ||
+            error instanceof InstagramDailyQuotaError
           ? 409
           : error instanceof PromotionIdempotencyConflictError
             ? 409
@@ -3001,7 +3021,9 @@ export const createApp = async (
       error:
         error instanceof SocialSeriesConflictError
           ? "social_series_conflict"
-          : production && !(error instanceof InstagramPublicationGuardError)
+          : production &&
+              !(error instanceof InstagramPublicationGuardError) &&
+              !(error instanceof InstagramDailyQuotaError)
             ? status === 400
               ? "Solicitud inválida"
               : status === 404
@@ -3011,9 +3033,11 @@ export const createApp = async (
       code:
         error instanceof SocialSeriesConflictError
           ? "SOCIAL_SERIES_CONFLICT"
-          : error instanceof InstagramPublicationGuardError
-            ? `INSTAGRAM_PUBLICATION_${error.outcome.toUpperCase()}`
-            : undefined,
+          : error instanceof InstagramDailyQuotaError
+            ? "INSTAGRAM_DAILY_QUOTA_OCCUPIED"
+            : error instanceof InstagramPublicationGuardError
+              ? `INSTAGRAM_PUBLICATION_${error.outcome.toUpperCase()}`
+              : undefined,
       details: production ? undefined : error instanceof ZodError ? error.issues : undefined,
     });
   };
