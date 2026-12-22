@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { ContentManager, instagramPhotoRightsReadiness } from "./content-manager.js";
+import { ContentManager, hasVerifiedDailyOriginalVisual, instagramPhotoRightsReadiness } from "./content-manager.js";
 import { AiWriter } from "../infrastructure/integrations/ai.js";
 import { MetaPublisher } from "../infrastructure/integrations/meta.js";
 import { ContentStore } from "../infrastructure/persistence/content-store.js";
@@ -1025,7 +1025,7 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
     documentaryPhotograph: true,
     review: { status: "pending" as const },
   };
-  const image = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#777" } })
+  const image = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#fff" } })
     .jpeg()
     .toBuffer();
   const secondImage = await sharp({ create: { width: 640, height: 800, channels: 3, background: "#147" } })
@@ -1074,6 +1074,12 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.equal(carousel.type, "carousel");
   assert.equal(carousel.status, "draft");
   assert.equal(carousel.assets.length, 4);
+  assert.deepEqual(template.visualStyle.palette, {
+    background: "#111114",
+    foreground: "#f4f0e8",
+    accent: "#7b35ff",
+    overlay: "#080808",
+  });
   assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
   assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
   assert.equal(carousel.assets[0]!.photoRights?.review.status, "pending");
@@ -1088,6 +1094,12 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
     assert.equal(metadata.width, 1080);
     assert.equal(metadata.height, 1350);
   }
+  assert.deepEqual(template.visualStyle.palette, {
+    background: "#111114",
+    foreground: "#f4f0e8",
+    accent: "#7b35ff",
+    overlay: "#080808",
+  });
   const replay = await manager.prepareEditorialPressGraphic(
     template,
     {
@@ -1117,7 +1129,7 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   );
   assert.equal(replay.id, carousel.id);
   assert.equal((await manager.required(carousel.id)).assets.length, 4);
-  await assert.rejects(() => manager.publishDailyEditorial(carousel.id, "2026-12-21"), /procedencia/);
+  await assert.rejects(() => manager.publishDailyEditorial(carousel.id, "2026-12-21"), /foto o afiche original/);
   const published = await manager.publishDailyEditorial(carousel.id, "2026-12-20");
   assert.equal(published.status, "published");
   assert.equal(published.remoteIds.instagram, "fixture-daily-media");
@@ -1196,36 +1208,23 @@ test("un borrador necesita una foto real, pero no una revisión de derechos para
   assert.equal((await manager.publish(draft.id)).status, "published");
 });
 
-test("la reserva original vigente publica una sola vez y no reutiliza guías", async (context) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-reserve-"));
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  let calls = 0;
-  const manager = new ContentManager(
-    new ContentStore(directory),
-    {} as AiWriter,
-    {
-      publish: async () => {
-        calls++;
-        return { instagram: "fixture-reserve-media" };
-      },
-    } as unknown as MetaPublisher,
-    new MediaAssetStore(directory, "https://afterstage.test"),
-  );
-  const templates = new MemorySocialTemplateStore();
-  await templates.init();
-  const template = await templates.findBySlug("noticia-musical");
-  assert.ok(template);
-  assert.equal(await manager.prepareDailyReserve(template, "2027-04-01"), undefined);
-  const first = await manager.prepareDailyReserve(template, "2026-12-20");
-  assert.ok(first);
-  assert.equal(first.visualSource, "brand_graphic");
-  assert.ok(first.assets.length >= 3);
-  assert.equal((await manager.prepareDailyReserve(template, "2026-12-20"))?.id, first.id);
-  const published = await manager.publishDailyEditorial(first.id, "2026-12-20");
-  assert.equal(published.remoteIds.instagram, "fixture-reserve-media");
-  await manager.publishDailyEditorial(first.id, "2026-12-20");
-  assert.equal(calls, 1);
-  const next = await manager.prepareDailyReserve(template, "2026-12-21");
-  assert.ok(next);
-  assert.notEqual(next.title, first.title);
+test("el respaldo diario sin imagen original no llega a publicación", async () => {
+  const item = {
+    id: "text-only",
+    type: "carousel",
+    status: "draft",
+    channels: ["instagram"],
+    assets: [{ mediaType: "image", url: "https://afterstage.test/card.jpg" }],
+    socialSlides: [],
+    visualSource: "brand_graphic",
+    socialRenderedAt: new Date().toISOString(),
+    idempotencyKey: "weekly-news:2026-12-20",
+    instagramCopy: "Texto de prueba",
+    title: "Agenda",
+    tags: [],
+    remoteIds: {},
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  } as any;
+  assert.equal(hasVerifiedDailyOriginalVisual(item), false);
 });

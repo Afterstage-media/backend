@@ -478,7 +478,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
       imageUrl: "https://images.example/bandalos.jpg",
       altText: "Afiche oficial de Bandalos Chinos",
       credit: "Bandalos Chinos",
-      photoRights: { allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] },
+      photoRights: { sourceUrl: "https://images.example/bandalos.jpg", evidenceUrl: "https://press.example/bandalos" },
     },
   });
   manager.discoverWeekly = async () => ({
@@ -516,7 +516,7 @@ test("el job diario salta Duki repetido, reintenta con otra noticia y no duplica
   assert.equal(drafted, 1);
 });
 
-test("sin foto autorizada usa una gráfica original con hechos de la fuente", async (context) => {
+test("sin foto verificable rechaza el candidato sin guardar una placa de texto", async (context) => {
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture-key";
   context.after(() =>
@@ -556,20 +556,17 @@ test("sin foto autorizada usa una gráfica original con hechos de la fuente", as
     imageRecommendation: { kind: "no_image" },
   });
   const result = await manager.runWeeklyDrafts(
-    async (input: any) => {
+    async () => {
       saved++;
-      assert.equal(input.photo, null);
-      assert.equal(input.originalEditorial, true);
-      assert.equal(input.carouselSlides.length, 2);
-      return { id: "draft-photo-pending", title: input.title };
+      return { id: "unexpected", title: "unexpected" };
     },
     "fixture",
     new Date("2026-12-10T15:00:00Z"),
   );
-  assert.equal(result.drafts.length, 1);
-  assert.equal(result.outcome, "draft_created");
+  assert.equal(result.drafts.length, 0);
+  assert.equal(result.outcome, "no_eligible_visual");
   assert.deepEqual(result.rejectionCounts, { "visual-no-autorizado": 1 });
-  assert.equal(saved, 1);
+  assert.equal(saved, 0);
 });
 
 test("salta una noticia sin visual elegible y usa el siguiente candidato válido", async (context) => {
@@ -623,9 +620,15 @@ test("salta una noticia sin visual elegible y usa el siguiente candidato válido
       ? { photo: null, pressKitUrl: "https://press.example/kit" }
       : {
           photo: {
+            buffer: Buffer.from("fixture"),
             sourcePageUrl: ready.url,
             imageUrl: "https://images.example/official.jpg",
-            photoRights: { allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] },
+            altText: "Afiche oficial de la banda",
+            credit: "Banda",
+            photoRights: {
+              sourceUrl: "https://images.example/official.jpg",
+              evidenceUrl: "https://medio.example/album",
+            },
           },
         };
   let saved = 0;
