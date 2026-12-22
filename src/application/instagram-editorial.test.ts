@@ -57,18 +57,10 @@ test("la agenda omite eventos cancelados y exige dos fechas con fuente", async (
   assert.deepEqual(result, { result: "insufficient_agenda" });
 });
 
-test("el copy y las placas conservan fechas civiles y convierten instantes a Argentina", async () => {
-  const rendered: Array<{ input: { instagramCopy: string }; slides: Array<{ title: string; body?: string }> }> = [];
+test("la agenda sin afiche o foto oficial no crea placas de texto", async () => {
   const manager = {
     store: { findByIdempotencyKey: async () => undefined },
-    prepareEditorialGraphic: async (
-      _template: unknown,
-      input: { instagramCopy: string },
-      slides: Array<{ title: string; body?: string }>,
-    ) => {
-      rendered.push({ input, slides });
-      return { id: "agenda-draft" };
-    },
+    prepareEditorialGraphic: async () => { throw new Error("no debe crear placa sin foto"); },
   } as unknown as ContentManager;
   const press = {
     snapshot: async () => ({
@@ -102,11 +94,7 @@ test("el copy y las placas conservan fechas civiles y convierten instantes a Arg
     { findBySlug: async () => ({ slug: "agenda-mensual" }) } as any,
     new Date("2026-12-08T15:00:00.000Z"),
   );
-  assert.deepEqual(result, { result: "draft", id: "agenda-draft" });
-  assert.match(rendered[0]!.input.instagramCopy, /12 dic · Fecha civil/);
-  assert.match(rendered[0]!.input.instagramCopy, /12 dic · Show con hora/);
-  assert.equal(rendered[0]!.slides[1]!.body, "12 dic · Sala A · Buenos Aires");
-  assert.equal(rendered[0]!.slides[2]!.body, "12 dic · Sala B · Buenos Aires");
+  assert.deepEqual(result, { result: "no_eligible_real_visual" });
 });
 
 test("la búsqueda automática usa una sola foto claramente coincidente y nunca publica", async () => {
@@ -147,23 +135,21 @@ test("la búsqueda automática usa una sola foto claramente coincidente y nunca 
   ]);
 });
 
-test("si Openverse no tiene una coincidencia clara conserva la placa tipográfica", async () => {
+test("si Openverse no tiene una coincidencia clara no crea una placa sin imagen", async () => {
   const templates = new MemorySocialTemplateStore();
   await templates.init();
   const sourceArticle = article("Quilmes Rock anuncia una fecha", "quilmes-rock");
   const template = await findTemplateWithLayout(templates, "type-poster");
   assert.equal(template?.visualStyle.layout, "type-poster");
   let graphicCalls = 0;
-  let fallbackCopy: Record<string, unknown> | undefined;
   const manager = {
     store: { findByIdempotencyKey: async () => undefined, list: async () => [sourceArticle] },
     searchPhotoCandidates: async () => [],
     downloadOpenversePhoto: async () => {
       throw new Error("no debería descargarse");
     },
-    prepareEditorialGraphic: async (_template: unknown, copy: Record<string, unknown>) => {
+    prepareEditorialGraphic: async () => {
       graphicCalls += 1;
-      fallbackCopy = copy;
       return { id: "graphic-draft" };
     },
   } as unknown as ContentManager;
@@ -173,11 +159,8 @@ test("si Openverse no tiene una coincidencia clara conserva la placa tipográfic
     templates,
     new Date("2026-11-26T15:00:00Z"),
   );
-  assert.deepEqual(result, { result: "draft", id: "graphic-draft" });
-  assert.equal(graphicCalls, 1);
-  assert.equal(fallbackCopy?.slug, "instagram-editorial-2026-11-26");
-  assert.notEqual(fallbackCopy?.slug, sourceArticle.slug);
-  assert.equal(fallbackCopy?.idempotencyKey, "instagram-editorial:2026-11-26");
+  assert.deepEqual(result, { result: "no_eligible_real_visual" });
+  assert.equal(graphicCalls, 0);
 });
 
 test("el monitor propio evita hechos recientes en cola aunque tengan otro titular y sigue con otro artista", async () => {
@@ -196,8 +179,9 @@ test("el monitor propio evita hechos recientes en cola aunque tengan otro titula
   const other = article("Bandalos Chinos anuncian nuevo álbum y fecha", "bandalos");
   const manager = {
     store: { findByIdempotencyKey: async () => undefined, list: async () => [published, duki, other] },
-    searchPhotoCandidates: async () => [],
-    prepareEditorialGraphic: async (_template: unknown, input: Record<string, unknown>) => ({ id: String(input.slug) }),
+    searchPhotoCandidates: async (query: string) => query.includes("Bandalos") ? [photo("Bandalos Chinos en vivo", ["Bandalos Chinos"])] : [],
+    downloadOpenversePhoto: async () => ({ bytes: Buffer.from("fixture"), mimeType: "image/jpeg" }),
+    createInstagramSocialPublication: async () => ({ id: "instagram-editorial-2026-11-26" }),
   } as unknown as ContentManager;
   const result = await prepareInstagramEditorial(
     manager,
@@ -205,7 +189,7 @@ test("el monitor propio evita hechos recientes en cola aunque tengan otro titula
     templates,
     new Date("2026-11-26T15:00:00Z"),
   );
-  assert.deepEqual(result, { result: "draft", id: "instagram-editorial-2026-11-26" });
+  assert.deepEqual(result, { result: "draft", id: "instagram-editorial-2026-11-26", visual: "photo_pending_review" });
   assert.equal((await manager.store.list())[2]?.title, "Bandalos Chinos anuncian nuevo álbum y fecha");
 });
 

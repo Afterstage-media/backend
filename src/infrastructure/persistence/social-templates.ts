@@ -65,7 +65,7 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
     slug: "anuncio-show",
     name: "Anuncio de show",
     description: "Una fecha con la información esencial y su fuente.",
-    guidanceVersion: 2,
+    guidanceVersion: 3,
     editorialGuidance: {
       purpose: "Informar una fecha de show con lo necesario para entender qué se anunció y dónde confirmarlo.",
       angle: "El dato principal es el anuncio; el gancho debe contar qué vuelve, debuta o sucede, sin exagerar.",
@@ -218,7 +218,7 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
     slug: "noticia-musical",
     name: "Noticia musical",
     description: "Novedad breve con contexto y fuente verificable.",
-    guidanceVersion: 2,
+    guidanceVersion: 3,
     editorialGuidance: {
       purpose: "Explicar una novedad musical con contexto suficiente para que se entienda su relevancia.",
       angle:

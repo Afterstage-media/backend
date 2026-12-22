@@ -197,39 +197,7 @@ export async function prepareInstagramEditorial(
           `${day} · ${event.venue} · ${event.city}`.length <= 125,
       )
       .slice(0, 5);
-    if (chosen.length < 2) return { result: "insufficient_agenda" };
-    const template = await templates.findBySlug("agenda-mensual");
-    if (!template) return { result: "missing_template" };
-    const lines = chosen.map(({ event, day }) => `${day} · ${event.name} · ${event.venue}, ${event.city}`);
-    const draft = await manager.prepareEditorialGraphic(
-      template,
-      {
-        title: `Shows para los próximos siete días · ${instantDateLabel.format(now)}`,
-        summary: "Una selección de fechas de la agenda de Afterstage.",
-        instagramCopy: [
-          "¿Qué show vas a ver esta semana? Guardá esta selección y consultá la organización antes de salir.",
-          lines.join("\n"),
-          "Encontrá los enlaces de cada show en la agenda de Afterstage.",
-        ].join("\n\n"),
-        source: "Agenda de Afterstage",
-        notes: `Revisar fecha, lugar y vigencia con la organización.\n${chosen.map(({ event }) => event.url).join("\n")}`,
-        tags: ["Agenda"],
-        idempotencyKey: slot,
-      },
-      [
-        {
-          eyebrow: "AGENDA AFTERSTAGE",
-          title: "Shows para los próximos siete días",
-          body: instantDateLabel.format(now),
-        },
-        ...chosen.map(({ event, day }) => ({
-          eyebrow: "EN VIVO",
-          title: event.name,
-          body: `${day} · ${event.venue} · ${event.city}`,
-        })),
-      ],
-    );
-    return { result: "draft", id: draft.id };
+    return { result: chosen.length < 2 ? "insufficient_agenda" : "no_eligible_real_visual" };
   }
 
   const items = await manager.store.list();
@@ -272,24 +240,37 @@ export async function prepareInstagramEditorial(
     };
     return rank(right) - rank(left) || right.publishedAt!.localeCompare(left.publishedAt!);
   });
-  const article = candidates[0];
-  if (!article) return { result: "no_eligible_article" };
+  if (!candidates.length) return { result: "no_eligible_article" };
+  let article: ContentItem | undefined;
+  let selectedCandidate: PhotoCandidate | undefined;
+  let downloadedImage: Awaited<ReturnType<ContentManager["downloadOpenversePhoto"]>> | undefined;
+  for (const candidateArticle of candidates.slice(0, 5)) {
+    const section = sections[sectionFor(candidateArticle)];
+    if (section.template !== "noticia-musical") continue;
+    try {
+      const query = `${candidateArticle.title} ${candidateArticle.tags.join(" ")} ${clean(candidateArticle.summary).slice(0, 100)}`.slice(0, 200);
+      const photoCandidates = await manager.searchPhotoCandidates(query, 10);
+      const photoCandidate = relevantPhotoCandidate(candidateArticle, photoCandidates);
+      if (!photoCandidate) continue;
+      const image = await manager.downloadOpenversePhoto(photoCandidate);
+      article = candidateArticle;
+      selectedCandidate = photoCandidate;
+      downloadedImage = image;
+      break;
+    } catch {
+      continue;
+    }
+  }
+  if (!article || !selectedCandidate || !downloadedImage) return { result: "no_eligible_real_visual" };
   const section = sections[sectionFor(article)];
   const template = await templates.findBySlug(section.template);
   if (!template) return { result: "missing_template" };
   const source = articleUrl(article);
-  if (
-    section.template === "noticia-musical" &&
-    template.outputType === "post" &&
-    photoCapableLayouts.has(template.visualStyle.layout)
-  ) {
+  if (section.template === "noticia-musical" && template.outputType === "post" && photoCapableLayouts.has(template.visualStyle.layout)) {
     try {
-      const query = `${article.title} ${article.tags.join(" ")} ${clean(article.summary).slice(0, 100)}`.slice(0, 200);
-      const photoCandidates = await manager.searchPhotoCandidates(query, 10);
-      const candidate = relevantPhotoCandidate(article, photoCandidates);
-      if (candidate) {
-        const downloaded = await manager.downloadOpenversePhoto(candidate);
-        const checkedAt = new Date().toISOString();
+      const candidate = selectedCandidate;
+      const downloaded = downloadedImage!;
+      const checkedAt = new Date().toISOString();
         const licenseLabel = `${candidate.license.toUpperCase()} ${candidate.licenseVersion}`;
         const draft = await manager.createInstagramSocialPublication(
           {
@@ -333,26 +314,10 @@ export async function prepareInstagramEditorial(
           template,
           slot,
         );
-        return { result: "draft", id: draft.id, visual: "photo_pending_review" };
-      }
+      return { result: "draft", id: draft.id, visual: "photo_pending_review" };
     } catch {
-      // Editorial image search is optional; keep the existing typographic fallback on any uncertainty.
+      return { result: "visual_preparation_failed" };
     }
   }
-  const draft = await manager.prepareEditorialGraphic(
-    template,
-    {
-      title: article.title,
-      slug: `instagram-editorial-${day}`,
-      summary: clean(article.summary),
-      instagramCopy: [clean(article.summary), section.cta, `Fuente: ${source}`].join("\n\n"),
-      source,
-      notes:
-        "Revisar vigencia, atribución y contexto antes de publicar. Si se cambia la gráfica por una foto, verificar permiso y crédito.",
-      tags: [section.label],
-      idempotencyKey: slot,
-    },
-    [{ eyebrow: section.label.toUpperCase(), title: article.title, body: "" }],
-  );
-  return { result: "draft", id: draft.id };
+  return { result: "no_eligible_real_visual" };
 }

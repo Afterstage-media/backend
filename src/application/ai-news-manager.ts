@@ -75,6 +75,20 @@ export const argentinaEditorialDate = (now: Date) => {
   return { date, weekday, scheduled: true };
 };
 
+/** Accept only downloaded press artwork tied to a public source page; human rights review is separate. */
+export function isVerifiedEditorialPressImage(image: EditorialPressImage | null | undefined): image is EditorialPressImage {
+  if (!image || !Buffer.isBuffer(image.buffer) || image.buffer.length === 0 || !image.credit.trim() || !image.altText.trim())
+    return false;
+  try {
+    const page = new URL(image.sourcePageUrl);
+    const asset = new URL(image.imageUrl);
+    const evidence = new URL(image.photoRights.evidenceUrl);
+    return [page, asset, evidence].every((url) => url.protocol === "https:" && !url.username && !url.password);
+  } catch {
+    return false;
+  }
+}
+
 const privateIpv4 = (ip: string) => {
   const octets = ip.split(".").map(Number);
   return (
@@ -387,14 +401,13 @@ export class AiNewsManager {
       tags: string[];
       source: string;
       sourceLabel: string;
-      photo: EditorialPressImage | null;
+      photo: EditorialPressImage;
       additionalPhotos?: EditorialPressImage[];
       pressKitUrl?: string;
       suggestedImageUrl?: string;
-      imageStatus: "press-image-attached-rights-pending" | "awaiting-cleared-press-image";
+      imageStatus: "press-image-attached";
       idempotencyKey: string;
       carouselSlides: Array<{ title: string; body: string }>;
-      originalEditorial?: boolean;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
     now = new Date(),
@@ -446,8 +459,6 @@ export class AiNewsManager {
       }
       const drafts: Array<{ id: string; title: string }> = [];
       let completedNotes: EditorialRunNote[] = [];
-      let originalFallback:
-        { input: Parameters<typeof createDraft>[0]; items: ScrapedItem[]; coverage?: EditorialLane } | undefined;
       for (const [candidateIndex, story] of eligible.slice(0, 5).entries()) {
         const freshItems = story.items;
         let draftCreated = false;
@@ -463,15 +474,23 @@ export class AiNewsManager {
             });
           const { sourceLabel, sources } = summarizeEditorialSources(freshItems);
           const visual = await this.discoverPressVisual(freshItems, copy.articleTitle);
-          const photo =
-            visual.photo &&
-            [visual.photo, ...(visual.additionalPhotos ?? [])].every((image) =>
-              ["instagram", "commercial", "adaptation", "platform_sublicense"].every((use) =>
-                image.photoRights.allowedUses.includes(use as (typeof image.photoRights.allowedUses)[number]),
-              ),
-            )
-              ? visual.photo
-              : null;
+          const photo = isVerifiedEditorialPressImage(visual.photo) ? visual.photo : null;
+          const additionalPhotos = (visual.additionalPhotos ?? []).filter(isVerifiedEditorialPressImage);
+          if (!photo) {
+            rejectionCounts["visual-no-autorizado"] = (rejectionCounts["visual-no-autorizado"] ?? 0) + 1;
+            console.warn(
+              JSON.stringify({
+                at: new Date().toISOString(),
+                level: "warn",
+                service: "afterstage-social-manager",
+                event: "ai_news_daily_candidate_rejected",
+                correlationId,
+                candidateIndex,
+                reason: "visual-no-autorizado",
+              }),
+            );
+            continue;
+          }
           const input: Parameters<typeof createDraft>[0] = {
             title: copy.articleTitle,
             summary: copy.articleSummary,
@@ -484,32 +503,12 @@ export class AiNewsManager {
             sourceLabel,
             pressKitUrl: visual.pressKitUrl,
             suggestedImageUrl: visual.suggestedImageUrl,
-            additionalPhotos: photo ? visual.additionalPhotos : undefined,
+            additionalPhotos,
             photo,
-            ...(photo ? {} : { additionalPhotos: undefined, originalEditorial: true }),
-            imageStatus: photo ? "press-image-attached-rights-pending" : "awaiting-cleared-press-image",
-            idempotencyKey: `weekly-news:${dateKey}`,
+            imageStatus: "press-image-attached",
+            idempotencyKey: `weekly-news:${dateKey}${retrySlot ? `:feed-${retrySlot}` : ""}`,
             carouselSlides: copy.carouselSlides,
           };
-          if (!photo) {
-            rejectionCounts["visual-no-autorizado"] = (rejectionCounts["visual-no-autorizado"] ?? 0) + 1;
-            if (
-              !originalFallback &&
-              copy.articleSummary.trim().length >= 20 &&
-              copy.instagramPost.trim().length >= 20 &&
-              freshItems.some((item) => {
-                try {
-                  return new URL(item.url).hostname !== "news.google.com";
-                } catch {
-                  return false;
-                }
-              }) &&
-              copy.carouselSlides.every((slide) => slide.body.trim().length >= 20)
-            ) {
-              originalFallback = { input, items: freshItems, coverage: story.coverage };
-            }
-            continue;
-          }
           const note = await createDraft(input);
           draftCreated = true;
           drafts.push(note);
@@ -549,23 +548,6 @@ export class AiNewsManager {
             }),
           );
         }
-      }
-      if (!drafts.length && originalFallback) {
-        const note = await createDraft(originalFallback.input);
-        drafts.push(note);
-        completedNotes = [
-          {
-            ...note,
-            index: 0,
-            summary: originalFallback.items
-              .map((item) => item.summary)
-              .join(" ")
-              .slice(0, 1000),
-            sourceUrls: originalFallback.items.map((item) => item.url),
-            ...(originalFallback.coverage ? { coverage: originalFallback.coverage } : {}),
-          },
-        ];
-        await this.store.saveWeeklyRunProgress!(runKey, completedNotes);
       }
       const outcome = drafts.length
         ? "draft_created"

@@ -7,6 +7,7 @@ import { argentinaParts, scheduleDueRecurringStories } from "../application/recu
 import { refreshInstagramLoginToken } from "../application/instagram-token-refresher.js";
 import { isEditorialJobDue } from "../application/editorial-scheduler.js";
 import { dispatchPendingMcpEvents } from "../application/mcp-event-dispatcher.js";
+import { hasVerifiedDailyOriginalVisual } from "../application/content-manager.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const {
@@ -146,11 +147,12 @@ const timer = setInterval(
                   timeZone: "America/Argentina/Buenos_Aires",
                 });
                 const existing = await manager.store.findByIdempotencyKey(`weekly-news:${dateKey}`);
-                if (existing && !existing.remoteIds.instagram) {
+                const existingIsEligible = existing ? hasVerifiedDailyOriginalVisual(existing) : false;
+                if (existingIsEligible && existing && !existing.remoteIds.instagram) {
                   const runs = await aiNews.weeklyAutomationStatus();
                   if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;
                 }
-                const result = existing
+                const result = existingIsEligible && existing
                   ? {
                       ran: false,
                       reason: "existing-daily-item",
@@ -193,26 +195,6 @@ const timer = setInterval(
                             );
                             return { id: post.id, title: post.title };
                           }
-                          if (input.originalEditorial) {
-                            const post = await manager.prepareEditorialGraphic(
-                              template,
-                              {
-                                title: input.title,
-                                summary: input.summary,
-                                instagramCopy: input.instagramCopy,
-                                source: input.source,
-                                tags: [...input.tags, "editorial-original"],
-                                notes: "Gráfica editorial original con datos de las fuentes registradas.",
-                                idempotencyKey: input.idempotencyKey,
-                              },
-                              [
-                                { eyebrow: "EL DATO", title: input.title, body: input.summary },
-                                ...input.carouselSlides.map((slide) => ({ eyebrow: "CONTEXTO", ...slide })),
-                              ],
-                              "jpeg",
-                            );
-                            return { id: post.id, title: post.title };
-                          }
                           throw new Error("La noticia diaria necesita un formato editorial válido");
                         },
                         `editorial-news:${dateKey}`,
@@ -231,8 +213,7 @@ const timer = setInterval(
                   const runs = await aiNews.weeklyAutomationStatus();
                   if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;
                 }
-                const reserve = result.drafts.length ? undefined : await manager.prepareDailyReserve(template, dateKey);
-                const note = result.drafts[0] ?? reserve;
+                const note = result.drafts[0];
                 if (note) {
                   const published = await manager.publishDailyEditorial(note.id, dateKey);
                   log("info", "ai_news_daily_publication", {
