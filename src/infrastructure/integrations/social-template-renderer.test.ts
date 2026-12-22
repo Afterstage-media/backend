@@ -47,3 +47,33 @@ test("el afiche editorial conserva el formato 4:5 y el crédito del original", a
   assert.equal(rendered.credit, "Label Press");
   assert.equal(rendered.photoRights?.license, "Permiso escrito para prensa");
 });
+
+test("usa el color foreground de la plantilla para que las láminas oscuras sean legibles", async () => {
+  const template = {
+    slug: "noticia-musical",
+    canvas: { width: 1080, height: 1350 },
+    artworkSvg: "",
+    visualStyle: {
+      palette: { background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808" },
+    },
+    slides: [{ titleField: "headline", bodyField: "summary", background: "#111114", accent: "#7b35ff" }],
+  } as any;
+  const [rendered] = await new SocialTemplateRenderer().render(
+    template,
+    { title: "Prueba de legibilidad", assets: [] } as any,
+    { headline: "La fecha", summary: "Una línea de contexto." },
+  );
+  assert.ok(rendered);
+  const { data, info } = await sharp(rendered.buffer).raw().toBuffer({ resolveWithObject: true });
+  const brightTextPixels = [];
+  for (let y = 280; y < 410; y++) {
+    for (let x = 80; x < 760; x++) {
+      const offset = (y * info.width + x) * info.channels;
+      if (data[offset]! > 210 && data[offset + 1]! > 205 && data[offset + 2]! > 195) brightTextPixels.push(1);
+    }
+  }
+  assert.ok(
+    brightTextPixels.length > 100,
+    `el titular debería contrastar con el fondo carbón (${brightTextPixels.length})`,
+  );
+});
