@@ -76,8 +76,16 @@ export const argentinaEditorialDate = (now: Date) => {
 };
 
 /** Accept only downloaded press artwork tied to a public source page; human rights review is separate. */
-export function isVerifiedEditorialPressImage(image: EditorialPressImage | null | undefined): image is EditorialPressImage {
-  if (!image || !Buffer.isBuffer(image.buffer) || image.buffer.length === 0 || !image.credit.trim() || !image.altText.trim())
+export function isVerifiedEditorialPressImage(
+  image: EditorialPressImage | null | undefined,
+): image is EditorialPressImage {
+  if (
+    !image ||
+    !Buffer.isBuffer(image.buffer) ||
+    image.buffer.length === 0 ||
+    !image.credit.trim() ||
+    !image.altText.trim()
+  )
     return false;
   try {
     const page = new URL(image.sourcePageUrl);

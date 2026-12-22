@@ -1684,7 +1684,9 @@ export class ContentManager {
       isPreparationOnlyStory(item.title) ||
       item.id === "5edfebea-7d54-440a-8189-12f36f5974d7"
     ) {
-      throw new Error("La pieza diaria necesita una foto o afiche original verificable; una gráfica de texto no alcanza");
+      throw new Error(
+        "La pieza diaria necesita una foto o afiche original verificable; una gráfica de texto no alcanza",
+      );
     }
     if (
       item.status === "published" ||

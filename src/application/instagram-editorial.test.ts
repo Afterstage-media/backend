@@ -60,7 +60,9 @@ test("la agenda omite eventos cancelados y exige dos fechas con fuente", async (
 test("la agenda sin afiche o foto oficial no crea placas de texto", async () => {
   const manager = {
     store: { findByIdempotencyKey: async () => undefined },
-    prepareEditorialGraphic: async () => { throw new Error("no debe crear placa sin foto"); },
+    prepareEditorialGraphic: async () => {
+      throw new Error("no debe crear placa sin foto");
+    },
   } as unknown as ContentManager;
   const press = {
     snapshot: async () => ({
@@ -179,7 +181,8 @@ test("el monitor propio evita hechos recientes en cola aunque tengan otro titula
   const other = article("Bandalos Chinos anuncian nuevo álbum y fecha", "bandalos");
   const manager = {
     store: { findByIdempotencyKey: async () => undefined, list: async () => [published, duki, other] },
-    searchPhotoCandidates: async (query: string) => query.includes("Bandalos") ? [photo("Bandalos Chinos en vivo", ["Bandalos Chinos"])] : [],
+    searchPhotoCandidates: async (query: string) =>
+      query.includes("Bandalos") ? [photo("Bandalos Chinos en vivo", ["Bandalos Chinos"])] : [],
     downloadOpenversePhoto: async () => ({ bytes: Buffer.from("fixture"), mimeType: "image/jpeg" }),
     createInstagramSocialPublication: async () => ({ id: "instagram-editorial-2026-11-26" }),
   } as unknown as ContentManager;

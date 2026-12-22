@@ -248,7 +248,11 @@ export async function prepareInstagramEditorial(
     const section = sections[sectionFor(candidateArticle)];
     if (section.template !== "noticia-musical") continue;
     try {
-      const query = `${candidateArticle.title} ${candidateArticle.tags.join(" ")} ${clean(candidateArticle.summary).slice(0, 100)}`.slice(0, 200);
+      const query =
+        `${candidateArticle.title} ${candidateArticle.tags.join(" ")} ${clean(candidateArticle.summary).slice(0, 100)}`.slice(
+          0,
+          200,
+        );
       const photoCandidates = await manager.searchPhotoCandidates(query, 10);
       const photoCandidate = relevantPhotoCandidate(candidateArticle, photoCandidates);
       if (!photoCandidate) continue;
@@ -266,54 +270,58 @@ export async function prepareInstagramEditorial(
   const template = await templates.findBySlug(section.template);
   if (!template) return { result: "missing_template" };
   const source = articleUrl(article);
-  if (section.template === "noticia-musical" && template.outputType === "post" && photoCapableLayouts.has(template.visualStyle.layout)) {
+  if (
+    section.template === "noticia-musical" &&
+    template.outputType === "post" &&
+    photoCapableLayouts.has(template.visualStyle.layout)
+  ) {
     try {
       const candidate = selectedCandidate;
       const downloaded = downloadedImage!;
       const checkedAt = new Date().toISOString();
-        const licenseLabel = `${candidate.license.toUpperCase()} ${candidate.licenseVersion}`;
-        const draft = await manager.createInstagramSocialPublication(
-          {
-            templateId: template.id,
-            type: "post",
-            title: article.title,
-            instagramCopy: [clean(article.summary), section.cta, `Fuente editorial: ${source}`].join("\n\n"),
-            slides: [
-              {
-                text: clean(article.summary).slice(0, 180),
-                image: {
-                  base64: downloaded.bytes.toString("base64"),
-                  mimeType: downloaded.mimeType,
-                  altText:
-                    "Foto candidata de Openverse. Revisar autenticidad, contexto y texto alternativo antes de publicar.",
-                  credit: `${candidate.creator} · ${candidate.providerName} · ${licenseLabel} (pendiente de verificación)`,
-                  photoRights: {
-                    sourceUrl: candidate.sourceUrl,
-                    creator: candidate.creator,
-                    license: candidate.license,
-                    licenseVersion: candidate.licenseVersion,
-                    licenseUrl: candidate.licenseUrl!,
-                    permissionType: "license_terms",
-                    termsUrl: candidate.licenseUrl!,
-                    evidenceUrl: candidate.sourceUrl,
-                    evidenceCheckedAt: checkedAt,
-                    allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"],
-                    subjectContext: article.title.slice(0, 300),
-                    contextType: "illustrative_context",
-                    documentaryPhotograph: false,
-                  },
+      const licenseLabel = `${candidate.license.toUpperCase()} ${candidate.licenseVersion}`;
+      const draft = await manager.createInstagramSocialPublication(
+        {
+          templateId: template.id,
+          type: "post",
+          title: article.title,
+          instagramCopy: [clean(article.summary), section.cta, `Fuente editorial: ${source}`].join("\n\n"),
+          slides: [
+            {
+              text: clean(article.summary).slice(0, 180),
+              image: {
+                base64: downloaded.bytes.toString("base64"),
+                mimeType: downloaded.mimeType,
+                altText:
+                  "Foto candidata de Openverse. Revisar autenticidad, contexto y texto alternativo antes de publicar.",
+                credit: `${candidate.creator} · ${candidate.providerName} · ${licenseLabel} (pendiente de verificación)`,
+                photoRights: {
+                  sourceUrl: candidate.sourceUrl,
+                  creator: candidate.creator,
+                  license: candidate.license,
+                  licenseVersion: candidate.licenseVersion,
+                  licenseUrl: candidate.licenseUrl!,
+                  permissionType: "license_terms",
+                  termsUrl: candidate.licenseUrl!,
+                  evidenceUrl: candidate.sourceUrl,
+                  evidenceCheckedAt: checkedAt,
+                  allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"],
+                  subjectContext: article.title.slice(0, 300),
+                  contextType: "illustrative_context",
+                  documentaryPhotograph: false,
                 },
               },
-            ],
-            tags: [section.label, "Foto pendiente de revisión"],
-            source: `${source} · Foto candidata: ${candidate.sourceUrl}`,
-            author: "Afterstage",
-            photographer: candidate.creator,
-          },
-          "afterstage-editorial",
-          template,
-          slot,
-        );
+            },
+          ],
+          tags: [section.label, "Foto pendiente de revisión"],
+          source: `${source} · Foto candidata: ${candidate.sourceUrl}`,
+          author: "Afterstage",
+          photographer: candidate.creator,
+        },
+        "afterstage-editorial",
+        template,
+        slot,
+      );
       return { result: "draft", id: draft.id, visual: "photo_pending_review" };
     } catch {
       return { result: "visual_preparation_failed" };

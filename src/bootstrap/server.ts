@@ -152,63 +152,64 @@ const timer = setInterval(
                   const runs = await aiNews.weeklyAutomationStatus();
                   if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;
                 }
-                const result = existingIsEligible && existing
-                  ? {
-                      ran: false,
-                      reason: "existing-daily-item",
-                      week: dateKey,
-                      drafts: [{ id: existing.id, title: existing.title }],
-                    }
-                  : await aiNews
-                      .runWeeklyDrafts(
-                        async (input) => {
-                          imageStatus = input.imageStatus;
-                          const notes = [
-                            "Pieza diaria generada con Gemini para publicación automática en Instagram.",
-                            input.photo
-                              ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
-                              : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
-                            input.suggestedImageUrl
-                              ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl
-                              : "",
-                            input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" ");
-                          if (input.photo) {
-                            const post = await manager.prepareEditorialPressGraphic(
-                              template,
-                              {
-                                title: input.title,
-                                summary: input.summary,
-                                body: input.body,
-                                instagramCopy: input.instagramCopy,
-                                tags: input.tags,
-                                source: input.source,
-                                sourceLabel: input.sourceLabel,
-                                notes,
-                                idempotencyKey: input.idempotencyKey,
-                                carouselSlides: input.carouselSlides,
-                              },
-                              input.photo,
-                              input.additionalPhotos,
-                            );
-                            return { id: post.id, title: post.title };
-                          }
-                          throw new Error("La noticia diaria necesita un formato editorial válido");
-                        },
-                        `editorial-news:${dateKey}`,
-                        new Date(),
-                        recentEditorialContent,
-                        slot.retry,
-                      )
-                      .catch((error: unknown) => {
-                        log("warn", "ai_news_source_cycle_failed", {
-                          correlationId: `editorial-news:${dateKey}`,
-                          errorType: error instanceof Error ? error.name : "UnknownError",
+                const result =
+                  existingIsEligible && existing
+                    ? {
+                        ran: false,
+                        reason: "existing-daily-item",
+                        week: dateKey,
+                        drafts: [{ id: existing.id, title: existing.title }],
+                      }
+                    : await aiNews
+                        .runWeeklyDrafts(
+                          async (input) => {
+                            imageStatus = input.imageStatus;
+                            const notes = [
+                              "Pieza diaria generada con Gemini para publicación automática en Instagram.",
+                              input.photo
+                                ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
+                                : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
+                              input.suggestedImageUrl
+                                ? "Imagen sugerida (revisar crédito y uso): " + input.suggestedImageUrl
+                                : "",
+                              input.pressKitUrl ? "Material de prensa original: " + input.pressKitUrl : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ");
+                            if (input.photo) {
+                              const post = await manager.prepareEditorialPressGraphic(
+                                template,
+                                {
+                                  title: input.title,
+                                  summary: input.summary,
+                                  body: input.body,
+                                  instagramCopy: input.instagramCopy,
+                                  tags: input.tags,
+                                  source: input.source,
+                                  sourceLabel: input.sourceLabel,
+                                  notes,
+                                  idempotencyKey: input.idempotencyKey,
+                                  carouselSlides: input.carouselSlides,
+                                },
+                                input.photo,
+                                input.additionalPhotos,
+                              );
+                              return { id: post.id, title: post.title };
+                            }
+                            throw new Error("La noticia diaria necesita un formato editorial válido");
+                          },
+                          `editorial-news:${dateKey}`,
+                          new Date(),
+                          recentEditorialContent,
+                          slot.retry,
+                        )
+                        .catch((error: unknown) => {
+                          log("warn", "ai_news_source_cycle_failed", {
+                            correlationId: `editorial-news:${dateKey}`,
+                            errorType: error instanceof Error ? error.name : "UnknownError",
+                          });
+                          return { ran: false, reason: "source-cycle-failed", week: dateKey, drafts: [] };
                         });
-                        return { ran: false, reason: "source-cycle-failed", week: dateKey, drafts: [] };
-                      });
                 if (!result.drafts.length && result.reason === "already-claimed") {
                   const runs = await aiNews.weeklyAutomationStatus();
                   if (runs?.some((run) => run.week === dateKey && run.status === "running")) break;

@@ -555,7 +555,11 @@ test("sin foto verificable rechaza el candidato sin guardar una placa de texto",
     ],
     imageRecommendation: { kind: "no_image" },
   });
-  const result = await manager.runWeeklyDrafts(async () => { saved++; return { id: "unexpected", title: "unexpected" }; },
+  const result = await manager.runWeeklyDrafts(
+    async () => {
+      saved++;
+      return { id: "unexpected", title: "unexpected" };
+    },
     "fixture",
     new Date("2026-12-10T15:00:00Z"),
   );
@@ -621,7 +625,10 @@ test("salta una noticia sin visual elegible y usa el siguiente candidato válido
             imageUrl: "https://images.example/official.jpg",
             altText: "Afiche oficial de la banda",
             credit: "Banda",
-            photoRights: { sourceUrl: "https://images.example/official.jpg", evidenceUrl: "https://medio.example/album" },
+            photoRights: {
+              sourceUrl: "https://images.example/official.jpg",
+              evidenceUrl: "https://medio.example/album",
+            },
           },
         };
   let saved = 0;

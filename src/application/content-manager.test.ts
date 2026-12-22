@@ -1075,7 +1075,10 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.equal(carousel.status, "draft");
   assert.equal(carousel.assets.length, 4);
   assert.deepEqual(template.visualStyle.palette, {
-    background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808",
+    background: "#111114",
+    foreground: "#f4f0e8",
+    accent: "#7b35ff",
+    overlay: "#080808",
   });
   assert.ok(carousel.assets.every((asset) => asset.altText.startsWith("[Plantilla:noticia-musical]")));
   assert.match(carousel.assets[0]!.altText, /sesión fotográfica oficial/);
@@ -1092,7 +1095,10 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
     assert.equal(metadata.height, 1350);
   }
   assert.deepEqual(template.visualStyle.palette, {
-    background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808",
+    background: "#111114",
+    foreground: "#f4f0e8",
+    accent: "#7b35ff",
+    overlay: "#080808",
   });
   const replay = await manager.prepareEditorialPressGraphic(
     template,
@@ -1204,11 +1210,21 @@ test("un borrador necesita una foto real, pero no una revisión de derechos para
 
 test("el respaldo diario sin imagen original no llega a publicación", async () => {
   const item = {
-    id: "text-only", type: "carousel", status: "draft", channels: ["instagram"],
+    id: "text-only",
+    type: "carousel",
+    status: "draft",
+    channels: ["instagram"],
     assets: [{ mediaType: "image", url: "https://afterstage.test/card.jpg" }],
-    socialSlides: [], visualSource: "brand_graphic", socialRenderedAt: new Date().toISOString(),
-    idempotencyKey: "weekly-news:2026-12-20", instagramCopy: "Texto de prueba", title: "Agenda",
-    tags: [], remoteIds: {}, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    socialSlides: [],
+    visualSource: "brand_graphic",
+    socialRenderedAt: new Date().toISOString(),
+    idempotencyKey: "weekly-news:2026-12-20",
+    instagramCopy: "Texto de prueba",
+    title: "Agenda",
+    tags: [],
+    remoteIds: {},
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
   } as any;
   assert.equal(hasVerifiedDailyOriginalVisual(item), false);
 });
