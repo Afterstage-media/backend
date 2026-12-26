@@ -1741,6 +1741,8 @@ export class ContentManager {
       (item.status === "scheduled" || item.status === "published" || item.instagramPublicationState === "attempting" || item.instagramPublicationState === "uncertain"),
     );
     if (sameDay.length >= policyMax) throw new Error(`La pauta diaria permite como máximo ${policyMax} publicaciones de Instagram`);
+    if (sameDay.some((item) => item.instagramDailyExtraReason && item.status === "scheduled"))
+      throw new Error("Ya hay una pieza extra programada para ese día");
     if (sameDay.some((item) => Math.abs(Date.parse(item.scheduledAt ?? item.publishedAt ?? item.updatedAt) - when) < policySpacingHours * 60 * 60 * 1000))
       throw new Error(`La pieza extra debe separarse al menos ${policySpacingHours} horas de la otra publicación`);
     const marked = await this.store.updateIfStatus(id, current.status, {
