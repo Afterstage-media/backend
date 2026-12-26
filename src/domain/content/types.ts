@@ -208,6 +208,7 @@ export type InstagramAccountObservation = {
 export type Database = {
   contents: ContentItem[];
   instagramDailyQuotas?: Record<string, string>;
+  instagramDailyExtraQuotas?: Record<string, { id: string; scheduledAt: string }>;
   instagramAccountObservations?: InstagramAccountObservation[];
 };
 

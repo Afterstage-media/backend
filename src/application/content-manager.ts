@@ -1743,7 +1743,7 @@ export class ContentManager {
     if (
       !Number.isInteger(policyMax) ||
       policyMax < 1 ||
-      policyMax > 4 ||
+      policyMax > 2 ||
       !Number.isFinite(policySpacingHours) ||
       policySpacingHours < 0 ||
       policySpacingHours > 24
@@ -1770,19 +1770,27 @@ export class ContentManager {
       )
     )
       throw new Error(`La pieza extra debe separarse al menos ${policySpacingHours} horas de la otra publicación`);
-    const marked = await this.store.updateIfStatus(id, current.status, {
-      status: "scheduled",
-      scheduledAt: new Date(when).toISOString(),
-      instagramDailyExtraReason: trimmedReason,
-      instagramDailyExtraMax: policyMax,
-      instagramDailyExtraSpacingHours: policySpacingHours,
-    } as ContentPatch);
-    if (!marked) {
-      const latest = await this.required(id);
-      if (latest.instagramDailyExtraReason && latest.scheduledAt === new Date(when).toISOString()) return latest;
-      throw new Error("La programación cambió concurrentemente; verificá su estado antes de reintentar");
+    const normalizedSchedule = new Date(when).toISOString();
+    if (!(await this.store.claimInstagramDailyExtraQuota(whenDay!, id, normalizedSchedule)))
+      throw new Error("Ya existe otra publicación extra reservada para ese día");
+    try {
+      const marked = await this.store.updateIfStatus(id, current.status, {
+        status: "scheduled",
+        scheduledAt: normalizedSchedule,
+        instagramDailyExtraReason: trimmedReason,
+        instagramDailyExtraMax: policyMax,
+        instagramDailyExtraSpacingHours: policySpacingHours,
+      } as ContentPatch);
+      if (!marked) {
+        const latest = await this.required(id);
+        if (latest.instagramDailyExtraReason && latest.scheduledAt === normalizedSchedule) return latest;
+        throw new Error("La programación cambió concurrentemente; verificá su estado antes de reintentar");
+      }
+      return marked;
+    } catch (error) {
+      await this.store.releaseInstagramDailyExtraQuota(whenDay!, id);
+      throw error;
     }
-    return marked;
   }
 
   private async publishContent(

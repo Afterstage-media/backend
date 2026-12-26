@@ -552,6 +552,22 @@ export class MongoContentStore implements ContentRepository {
     await this.instagramDailyQuotas.deleteOne({ _id: day, ownerId: id });
   }
 
+  async claimInstagramDailyExtraQuota(day: string, id: string, scheduledAt: string): Promise<boolean> {
+    const key = `${day}:extra`;
+    try {
+      await this.instagramDailyQuotas.insertOne({ _id: key, ownerId: id, scheduledAt, kind: "editorial_extra" });
+      return true;
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const current = await this.instagramDailyQuotas.findOne({ _id: key });
+      return current?.ownerId === id && current?.scheduledAt === scheduledAt;
+    }
+  }
+
+  async releaseInstagramDailyExtraQuota(day: string, id: string): Promise<void> {
+    await this.instagramDailyQuotas.deleteOne({ _id: `${day}:extra`, ownerId: id, kind: "editorial_extra" });
+  }
+
   async claimForPublishing(id: string, extraReason?: string): Promise<ContentItem | undefined> {
     const result = await this.collection.findOneAndUpdate(
       {

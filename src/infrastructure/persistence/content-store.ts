@@ -66,6 +66,8 @@ export interface ContentRepository {
   claimForPublishing(id: string, extraReason?: string): Promise<ContentItem | undefined>;
   claimInstagramDailyQuota(day: string, id: string): Promise<boolean>;
   releaseInstagramDailyQuota(day: string, id: string): Promise<void>;
+  claimInstagramDailyExtraQuota(day: string, id: string, scheduledAt: string): Promise<boolean>;
+  releaseInstagramDailyExtraQuota(day: string, id: string): Promise<void>;
   markInstagramPublishAttempt(id: string): Promise<boolean>;
   recordInstagramPublishSuccess(id: string, mediaId: string): Promise<void>;
   beginInstagramRepost(key: string, resourceKey: string, requestHash: string): Promise<IdempotentOperationResult>;
@@ -101,6 +103,7 @@ export class ContentStore implements ContentRepository {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<Database>;
       return {
         instagramDailyQuotas: parsed.instagramDailyQuotas ?? {},
+        instagramDailyExtraQuotas: parsed.instagramDailyExtraQuotas ?? {},
         instagramAccountObservations: parsed.instagramAccountObservations ?? [],
         contents: (parsed.contents ?? []).map((item) => ({
           ...item,
@@ -368,6 +371,27 @@ export class ContentStore implements ContentRepository {
       const database = await this.read();
       if (database.instagramDailyQuotas?.[day] !== id) return;
       delete database.instagramDailyQuotas[day];
+      await this.write(database);
+    });
+  }
+
+  async claimInstagramDailyExtraQuota(day: string, id: string, scheduledAt: string): Promise<boolean> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const quotas = (database.instagramDailyExtraQuotas ??= {});
+      const current = quotas[day];
+      if (current) return current.id === id && current.scheduledAt === scheduledAt;
+      quotas[day] = { id, scheduledAt };
+      await this.write(database);
+      return true;
+    });
+  }
+
+  async releaseInstagramDailyExtraQuota(day: string, id: string): Promise<void> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      if (database.instagramDailyExtraQuotas?.[day]?.id !== id) return;
+      delete database.instagramDailyExtraQuotas[day];
       await this.write(database);
     });
   }

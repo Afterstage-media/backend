@@ -256,4 +256,26 @@ test("MCP programa un extra editorial una sola vez y conserva la pauta en audito
     ).isError,
     undefined,
   );
+  const concurrentA = await make("Agenda confirmada festival primavera");
+  const concurrentB = await make("Guía de salas independiente semanal");
+  const raceAt = new Date(Date.now() + 36 * 60 * 60 * 1000);
+  const [raceOne, raceTwo] = await Promise.all([
+    client.callTool({
+      name: "programar_extra_editorial_instagram",
+      arguments: {
+        id: concurrentA.id,
+        scheduledAt: raceAt.toISOString(),
+        editorialReason: "Agenda verificada con valor para guardar",
+      },
+    }),
+    client.callTool({
+      name: "programar_extra_editorial_instagram",
+      arguments: {
+        id: concurrentB.id,
+        scheduledAt: new Date(raceAt.getTime() + 30 * 60 * 1000).toISOString(),
+        editorialReason: "Guía informativa de salas con selección editorial",
+      },
+    }),
+  ]);
+  assert.equal([raceOne, raceTwo].filter((result) => !result.isError).length, 1);
 });
