@@ -2311,6 +2311,28 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "programar_extra_editorial_instagram",
+    {
+      title: "Programar publicación extra editorial en Instagram",
+      description: "Programa una pieza distinta adicional al feed diario. No publica de inmediato ni pide confirmación manual adicional. La pieza debe estar aprobada, tener foto real verificable y mantenerse dentro del máximo diario y espaciado configurables.",
+      inputSchema: {
+        id: z.string().trim().min(1).max(180),
+        scheduledAt: z.string().datetime(),
+        editorialReason: z.string().trim().min(10).max(500),
+      },
+      outputSchema: noteOutputSchema,
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
+    },
+    async ({ id, scheduledAt, editorialReason }, extra) => {
+      const actor = authFromExtra(extra, "instagram:publish", ["admin", "editor", "social"]);
+      const note = await manager.scheduleInstagramEditorialExtra(id, scheduledAt, editorialReason);
+      log("info", "instagram_editorial_extra_scheduled", { contentId: id, actorId: actor.userId });
+      return textResult({ ...publicNote(note), updatedBy: actor.userId });
+    },
+  );
+
+  registerTool(
     "publicar_nota_instagram",
     {
       title: "Publicar ahora en Instagram por decisión del administrador",

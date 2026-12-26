@@ -131,7 +131,11 @@ export const contentInputSchema = z.object({
     .optional(),
 });
 
-export const contentPatchSchema = contentInputSchema.partial();
+export const contentPatchSchema = contentInputSchema.partial().extend({
+  instagramDailyExtraReason: z.string().trim().min(10).max(500).optional(),
+  instagramDailyExtraMax: z.number().int().min(1).max(4).optional(),
+  instagramDailyExtraSpacingHours: z.number().min(0).max(24).optional(),
+});
 
 export const agentNoteInputSchema = z.object({
   title: z.string().trim().min(1).max(180),
@@ -166,6 +170,8 @@ export type ContentItem = ContentInput & {
   containerId: string | null;
   publishedMediaId: string | null;
   instagramDailyExtraReason?: string;
+  instagramDailyExtraMax?: number;
+  instagramDailyExtraSpacingHours?: number;
   instagramPublicationState?: "attempting" | "uncertain" | "published" | null;
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;

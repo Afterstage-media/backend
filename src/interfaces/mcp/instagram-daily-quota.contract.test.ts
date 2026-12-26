@@ -176,3 +176,34 @@ test("dos publicaciones distintas compiten por un único cupo desde MCP", async 
   assert.equal(results.filter((result) => !result.isError).length, 1);
   assert.equal(sends, 1);
 });
+
+test("MCP programa un extra editorial una sola vez y conserva la pauta en auditoría", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-extra-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(dir), {} as AiWriter, { publish: async () => ({}) } as unknown as MetaPublisher);
+  const make = async (title: string) => {
+    const item = await manager.create({ title, summary: `${title} resumen`, body: `${title} con información verificada`, instagramCopy: `${title}: guía de temporada para guardar.`, source: "Agenda oficial verificada", channels: ["instagram"], assets: [{ id: `fixture-${title}`, url: `https://example.test/${encodeURIComponent(title)}.jpg`, altText: "Afiche oficial", credit: "Prensa oficial" }] });
+    await manager.update(item.id, { status: "review" });
+    return manager.update(item.id, { status: "approved" });
+  };
+  const original = await make("Agenda fecha festival");
+  const extra = await make("Guía festival distinta");
+  const server = createRemoteMcpServer(manager, new PressManager(new PressStore(dir)), new DirectoryManager(new DirectoryStore(dir)));
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const send = ct.send.bind(ct);
+  ct.send = (message, options) => send(message, { ...options, authInfo: { token: "fixture", clientId: "fixture", scopes: ["instagram:publish"], extra: { userId: "editor-fixture", roles: ["editor"], permissions: ["instagram:publish"] } } });
+  await server.connect(st);
+  const client = new Client({ name: "editorial-extra-fixture", version: "1" });
+  await client.connect(ct);
+  context.after(async () => { await client.close(); await server.close(); });
+  const scheduledAt = new Date(Date.now() + 10 * 60 * 60 * 1000).toISOString();
+  const result = await client.callTool({ name: "programar_extra_editorial_instagram", arguments: { id: extra.id, scheduledAt, editorialReason: "Guía de temporada con agenda oficial y valor guardable" } });
+  if (result.isError) assert.fail(JSON.stringify(result));
+  assert.equal(result.isError, undefined);
+  const stored = await manager.required(extra.id);
+  assert.equal(stored.status, "scheduled");
+  assert.equal(stored.instagramDailyExtraMax, 2);
+  assert.equal(stored.instagramDailyExtraSpacingHours, 3);
+  assert.equal((await manager.required(original.id)).status, "approved");
+  assert.equal((await client.callTool({ name: "programar_extra_editorial_instagram", arguments: { id: extra.id, scheduledAt, editorialReason: "Guía de temporada con agenda oficial y valor guardable" } })).isError, undefined);
+});

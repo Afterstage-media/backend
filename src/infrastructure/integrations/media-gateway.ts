@@ -2,6 +2,7 @@ import { access, stat } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
+import sharp from "sharp";
 import type { ContentItem } from "../../domain/content/types.js";
 
 type MediaAsset = ContentItem["assets"][number];
@@ -85,10 +86,29 @@ export class MediaGateway {
 
   async resolveAssets(item: ContentItem): Promise<ContentItem> {
     const assets = await Promise.all(
-      item.assets.map(async (asset) => ({
-        ...asset,
-        url: await this.resolve(asset),
-      })),
+      item.assets.map(async (asset) => {
+        const url = await this.resolve(asset);
+        // PNG/WebP originals are served as JPEG to Meta using a derived sibling file.
+        // Preserve the source file, asset URL, credit, and rights record.
+        if (asset.mediaType === "image" && asset.localPath && /\.(png|webp)$/i.test(asset.localPath)) {
+          const file = this.localFile(asset.localPath);
+          const derived = `${file.absolute}.meta.jpg`;
+          try {
+            await access(derived);
+          } catch {
+            const bytes = await sharp(file.absolute, { failOn: "error", limitInputPixels: 40_000_000 })
+              .jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer();
+            const { writeFile } = await import("node:fs/promises");
+            await writeFile(derived, bytes, { flag: "wx" }).catch(async (error: NodeJS.ErrnoException) => {
+              if (error.code !== "EEXIST") throw error;
+            });
+          }
+          const base = process.env.CLOUDFLARE_TUNNEL_URL ?? process.env.PUBLIC_MEDIA_BASE_URL ?? process.env.PUBLIC_BASE_URL;
+          if (!base) throw new Error("Falta una URL pública para exponer medios a Meta");
+          return { ...asset, url: `${base.replace(/\/$/, "")}/media/${`${file.relative}.meta.jpg`.split("/").map(encodeURIComponent).join("/")}` };
+        }
+        return { ...asset, url };
+      }),
     );
     return { ...item, assets };
   }
