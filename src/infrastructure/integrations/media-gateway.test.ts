@@ -69,13 +69,25 @@ test("expone una derivada JPEG a Meta sin cambiar el PNG original ni sus crédit
   context.after(() => rm(root, { recursive: true, force: true }));
   const oldRoot = process.env.MEDIA_ROOT;
   const oldBase = process.env.PUBLIC_MEDIA_BASE_URL;
-  const original = await sharp({ create: { width: 80, height: 100, channels: 3, background: "#25314a" } }).png().toBuffer();
+  const original = await sharp({ create: { width: 80, height: 100, channels: 3, background: "#25314a" } })
+    .png()
+    .toBuffer();
   await writeFile(path.join(root, "agenda.png"), original);
   process.env.MEDIA_ROOT = root;
   process.env.PUBLIC_MEDIA_BASE_URL = "https://media.example";
   const gateway = new MediaGateway(undefined, async () => [{ address: "93.184.216.34", family: 4 }] as never);
   const item = {
-    id: "fixture", assets: [{ id: "poster", localPath: "agenda.png", url: "https://media.example/media/agenda.png", mediaType: "image" as const, altText: "afiche", credit: "Prensa oficial" }],
+    id: "fixture",
+    assets: [
+      {
+        id: "poster",
+        localPath: "agenda.png",
+        url: "https://media.example/media/agenda.png",
+        mediaType: "image" as const,
+        altText: "afiche",
+        credit: "Prensa oficial",
+      },
+    ],
   } as never;
   const prepared = await gateway.resolveAssets(item);
   assert.match(prepared.assets[0]!.url, /agenda\.png\.meta\.jpg$/);

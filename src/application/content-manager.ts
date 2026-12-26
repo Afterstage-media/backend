@@ -1720,30 +1720,55 @@ export class ContentManager {
       throw new Error("La clave de la pieza ya está asociada a otra programación extra");
     }
     const when = Date.parse(scheduledAt);
-    if (trimmedReason.length < 10 || trimmedReason.length > 500) throw new Error("El motivo editorial debe tener entre 10 y 500 caracteres");
+    if (trimmedReason.length < 10 || trimmedReason.length > 500)
+      throw new Error("El motivo editorial debe tener entre 10 y 500 caracteres");
     if (!Number.isFinite(when) || when < Date.now() + instagramScheduleNoticeMs)
       throw new Error("La programación extra de Instagram necesita al menos una hora de margen");
     if (current.channels.length !== 1 || current.channels[0] !== "instagram" || current.type === "story")
       throw new Error("La pieza extra debe ser una publicación del feed destinada únicamente a Instagram");
     if (current.status !== "approved" && current.status !== "scheduled")
       throw new Error("La pieza extra debe estar aprobada o ya programada");
-    if (!current.assets.length || !current.instagramCopy.trim() || current.requiresRealPhoto || isPreparationOnlyStory(current.title))
+    if (
+      !current.assets.length ||
+      !current.instagramCopy.trim() ||
+      current.requiresRealPhoto ||
+      isPreparationOnlyStory(current.title)
+    )
       throw new Error("La pieza extra necesita contenido editorial completo y una imagen real verificable");
     const duplicate = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicate.length) throw new DuplicateContentError(duplicate);
     const whenDay = argentinaFeedDay(new Date(when));
     const policyMax = Number(process.env.INSTAGRAM_DAILY_MAX_POSTS ?? 2);
     const policySpacingHours = Number(process.env.INSTAGRAM_DAILY_MIN_SPACING_HOURS ?? 3);
-    if (!Number.isInteger(policyMax) || policyMax < 1 || policyMax > 4 || !Number.isFinite(policySpacingHours) || policySpacingHours < 0 || policySpacingHours > 24)
+    if (
+      !Number.isInteger(policyMax) ||
+      policyMax < 1 ||
+      policyMax > 4 ||
+      !Number.isFinite(policySpacingHours) ||
+      policySpacingHours < 0 ||
+      policySpacingHours > 24
+    )
       throw new Error("La pauta diaria configurada no es válida");
-    const sameDay = (await this.store.list()).filter((item) =>
-      isInstagramFeed(item) && argentinaFeedDay(item.scheduledAt ?? item.publishedAt ?? item.updatedAt) === whenDay &&
-      (item.status === "scheduled" || item.status === "published" || item.instagramPublicationState === "attempting" || item.instagramPublicationState === "uncertain"),
+    const sameDay = (await this.store.list()).filter(
+      (item) =>
+        isInstagramFeed(item) &&
+        argentinaFeedDay(item.scheduledAt ?? item.publishedAt ?? item.updatedAt) === whenDay &&
+        (item.status === "scheduled" ||
+          item.status === "published" ||
+          item.instagramPublicationState === "attempting" ||
+          item.instagramPublicationState === "uncertain"),
     );
-    if (sameDay.length >= policyMax) throw new Error(`La pauta diaria permite como máximo ${policyMax} publicaciones de Instagram`);
+    if (sameDay.length >= policyMax)
+      throw new Error(`La pauta diaria permite como máximo ${policyMax} publicaciones de Instagram`);
     if (sameDay.some((item) => item.instagramDailyExtraReason && item.status === "scheduled"))
       throw new Error("Ya hay una pieza extra programada para ese día");
-    if (sameDay.some((item) => Math.abs(Date.parse(item.scheduledAt ?? item.publishedAt ?? item.updatedAt) - when) < policySpacingHours * 60 * 60 * 1000))
+    if (
+      sameDay.some(
+        (item) =>
+          Math.abs(Date.parse(item.scheduledAt ?? item.publishedAt ?? item.updatedAt) - when) <
+          policySpacingHours * 60 * 60 * 1000,
+      )
+    )
       throw new Error(`La pieza extra debe separarse al menos ${policySpacingHours} horas de la otra publicación`);
     const marked = await this.store.updateIfStatus(id, current.status, {
       status: "scheduled",

@@ -2314,7 +2314,8 @@ export const createRemoteMcpServer = (
     "programar_extra_editorial_instagram",
     {
       title: "Programar publicación extra editorial en Instagram",
-      description: "Programa una pieza distinta adicional al feed diario. No publica de inmediato ni pide confirmación manual adicional. La pieza debe estar aprobada, tener foto real verificable y mantenerse dentro del máximo diario y espaciado configurables.",
+      description:
+        "Programa una pieza distinta adicional al feed diario. No publica de inmediato ni pide confirmación manual adicional. La pieza debe estar aprobada, tener foto real verificable y mantenerse dentro del máximo diario y espaciado configurables.",
       inputSchema: {
         id: z.string().trim().min(1).max(180),
         scheduledAt: z.string().datetime(),

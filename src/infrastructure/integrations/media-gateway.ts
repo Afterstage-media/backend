@@ -97,15 +97,20 @@ export class MediaGateway {
             await access(derived);
           } catch {
             const bytes = await sharp(file.absolute, { failOn: "error", limitInputPixels: 40_000_000 })
-              .jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer();
+              .jpeg({ quality: 90, chromaSubsampling: "4:4:4" })
+              .toBuffer();
             const { writeFile } = await import("node:fs/promises");
             await writeFile(derived, bytes, { flag: "wx" }).catch(async (error: NodeJS.ErrnoException) => {
               if (error.code !== "EEXIST") throw error;
             });
           }
-          const base = process.env.CLOUDFLARE_TUNNEL_URL ?? process.env.PUBLIC_MEDIA_BASE_URL ?? process.env.PUBLIC_BASE_URL;
+          const base =
+            process.env.CLOUDFLARE_TUNNEL_URL ?? process.env.PUBLIC_MEDIA_BASE_URL ?? process.env.PUBLIC_BASE_URL;
           if (!base) throw new Error("Falta una URL pública para exponer medios a Meta");
-          return { ...asset, url: `${base.replace(/\/$/, "")}/media/${`${file.relative}.meta.jpg`.split("/").map(encodeURIComponent).join("/")}` };
+          return {
+            ...asset,
+            url: `${base.replace(/\/$/, "")}/media/${`${file.relative}.meta.jpg`.split("/").map(encodeURIComponent).join("/")}`,
+          };
         }
         return { ...asset, url };
       }),
