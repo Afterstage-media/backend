@@ -412,6 +412,7 @@ export class MongoContentStore implements ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -447,6 +448,7 @@ export class MongoContentStore implements ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined> {

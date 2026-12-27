@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MetaPublisher } from "./meta.js";
+import { InstagramDeleteError, MetaPublisher } from "./meta.js";
 
 const item = (patch: Record<string, unknown> = {}) =>
   ({
@@ -42,6 +42,59 @@ const item = (patch: Record<string, unknown> = {}) =>
 test("simula Meta sin credenciales ni requests externos", async () => {
   const result = await new MetaPublisher().publish(item(), true);
   assert.equal(result.instagram, "dry-run-id");
+});
+
+test("elimina solo el media parent con conexión Facebook Login y confirma deleted_id", async () => {
+  const previous = globalThis.fetch;
+  const calls: Array<{ url: string; method: string }> = [];
+  globalThis.fetch = (async (input, init) => {
+    calls.push({ url: String(input), method: init?.method ?? "GET" });
+    return calls.length === 1
+      ? new Response(JSON.stringify({ id: "parent-1", owner: "account-1", media_type: "CAROUSEL_ALBUM" }))
+      : new Response(JSON.stringify({ success: true, deleted_id: "parent-1" }));
+  }) as typeof fetch;
+  const connection = {
+    getDefault: async () => ({
+      accountId: "account-1",
+      username: "afterstageok",
+      accessToken: "fixture-token",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      apiHost: "facebook" as const,
+    }),
+  };
+  try {
+    const result = await new MetaPublisher(undefined, connection as any).deleteInstagramMedia("parent-1");
+    assert.deepEqual(result, { status: "deleted", mediaId: "parent-1" });
+    assert.equal(calls[0]?.method, "GET");
+    assert.equal(calls[1]?.method, "DELETE");
+    assert.match(calls[1]!.url, /graph\.facebook\.com\/v24\.0\/parent-1/);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test("rechaza conexión Instagram Login sin intentar borrar", async () => {
+  const publisher = new MetaPublisher(undefined, {
+    getDefault: async () => ({ accountId: "a", username: "x", accessToken: "secret", expiresAt: null, scopes: ["instagram_business_basic"], apiHost: "instagram" }),
+  } as any);
+  assert.deepEqual(await publisher.deleteInstagramMedia("parent-1"), {
+    status: "unsupported_connection",
+    reason: "La eliminación requiere conexión Instagram API con Facebook Login y token de usuario de Facebook.",
+  });
+});
+
+test("rechaza error remoto sin convertirlo en eliminación confirmada", async () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ id: "parent-1", owner: "account-1" }))) as typeof fetch;
+  const publisher = new MetaPublisher(undefined, {
+    getDefault: async () => ({ accountId: "account-1", username: "x", accessToken: "secret", expiresAt: null, scopes: ["instagram_basic", "instagram_manage_contents"], apiHost: "facebook" }),
+  } as any);
+  try {
+    await assert.rejects(() => publisher.deleteInstagramMedia("parent-1"), InstagramDeleteError);
+  } finally {
+    globalThis.fetch = previous;
+  }
 });
 
 test("envía todos los medios del carrusel por orden de asset y crea el contenedor final", async () => {

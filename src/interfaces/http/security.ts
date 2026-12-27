@@ -15,7 +15,7 @@ import type { Request, RequestHandler, Response } from "express";
 import { log } from "./logger.js";
 
 export type Role = "admin" | "editor" | "press" | "directory" | "community" | "auditor" | "social";
-export const permissionNames = ["instagram:read", "instagram:metrics", "instagram:publish"] as const;
+export const permissionNames = ["instagram:read", "instagram:metrics", "instagram:publish", "instagram:delete"] as const;
 export type Permission = (typeof permissionNames)[number];
 export type Actor = { id: string; roles: Role[]; permissions: Permission[] };
 

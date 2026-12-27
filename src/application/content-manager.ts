@@ -1950,6 +1950,9 @@ export class ContentManager {
     idempotency?: { key: string; actorId: string },
   ): Promise<ContentItem> {
     const current = await this.required(id);
+    if (current.instagramRemoval?.status === "removed") {
+      throw new Error("Esta publicación fue retirada; no se puede recompartir desde la misma nota");
+    }
     if (current.requiresRealPhoto)
       throw new Error(
         "Instagram requiere una foto real, afiche oficial o tapa con procedencia antes de recompartir este borrador",
@@ -2117,6 +2120,36 @@ export class ContentManager {
     const item = await this.store.get(id);
     if (!item) throw new Error("Contenido no encontrado");
     return item;
+  }
+
+  async removeInstagramPublication(
+    id: string,
+    actorId: string,
+    reason: string,
+  ): Promise<{ status: "removed" | "already_removed" | "unsupported_connection"; note: ContentItem; reason?: string }> {
+    const item = await this.required(id);
+    if (item.status !== "published" || !item.channels.includes("instagram") || !item.remoteIds.instagram) {
+      throw new Error("La nota no tiene una publicación de Instagram propia que se pueda retirar");
+    }
+    if (item.instagramRemoval?.status === "removed") return { status: "already_removed", note: item };
+    if (item.containerId && item.containerId === item.remoteIds.instagram) {
+      // For a published carousel, remoteIds.instagram is the album parent; containerId
+      // is only the creation container and must never be substituted as a delete target.
+    }
+    const result = await this.publisher.deleteInstagramMedia(item.remoteIds.instagram);
+    if (result.status === "unsupported_connection") return { status: result.status, note: item, reason: result.reason };
+    const updated = await this.store.updateIfStatus(id, "published", {
+      instagramRemoval: {
+        status: "removed",
+        mediaId: item.remoteIds.instagram,
+        actorId,
+        reason,
+        removedAt: new Date().toISOString(),
+        remoteOutcome: result.status === "deleted" ? "deleted" : "already_absent",
+      },
+    });
+    if (!updated) throw new Error("La nota cambió durante la retirada; volvé a verificar el estado en Meta");
+    return { status: "removed", note: updated };
   }
 }
 

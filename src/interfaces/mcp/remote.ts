@@ -2408,6 +2408,34 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "eliminar_publicacion_instagram",
+    {
+      title: "Eliminar publicación de Instagram",
+      description:
+        "Elimina el medio parent de Instagram asociado a una nota publicada. Requiere permiso instagram:delete asignado al usuario. Conserva la nota, métricas e historial y solo registra la retirada tras confirmación de Meta o ausencia confirmada.",
+      inputSchema: {
+        id: z.string().trim().min(1).max(180),
+        reason: z.string().trim().min(5).max(500),
+      },
+      outputSchema: z.object({ status: z.enum(["removed", "already_removed", "unsupported_connection"]), note: noteOutputSchema, reason: z.string().optional() }),
+      annotations: { destructiveHint: true, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+    },
+    async ({ id, reason }, extra) => {
+      const actor = authFromExtra(extra, "instagram:delete");
+      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      const result = await manager.removeInstagramPublication(id, actor.userId, reason);
+      log("info", "instagram_publication_removal", {
+        contentId: id,
+        actorId: actor.userId,
+        status: result.status,
+        mediaId: result.note.remoteIds.instagram,
+      });
+      return textResult({ status: result.status, note: publicNote(result.note), ...(result.reason ? { reason: result.reason } : {}) });
+    },
+  );
+
+  registerTool(
     "crear_carrusel_instagram",
     {
       title: "Crear carrusel de Instagram",
