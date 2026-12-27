@@ -61,6 +61,7 @@ test("elimina solo el media parent con conexión Facebook Login y confirma delet
       expiresAt: null,
       scopes: ["instagram_basic", "instagram_manage_contents"],
       apiHost: "facebook" as const,
+      accessTokenType: "facebook_user" as const,
     }),
   };
   try {
@@ -87,8 +88,24 @@ test("rechaza conexión Instagram Login sin intentar borrar", async () => {
   } as any);
   assert.deepEqual(await publisher.deleteInstagramMedia("parent-1"), {
     status: "unsupported_connection",
-    reason: "La eliminación requiere conexión Instagram API con Facebook Login y token de usuario de Facebook.",
+    reason:
+      "La eliminación requiere Instagram API con Facebook Login y token de usuario de Facebook; la conexión actual usa otro tipo de token.",
   });
+});
+
+test("rechaza el token de página del OAuth Facebook actual aunque tenga los scopes", async () => {
+  const publisher = new MetaPublisher(undefined, {
+    getDefault: async () => ({
+      accountId: "account-1",
+      username: "afterstageok",
+      accessToken: "secret",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      apiHost: "facebook",
+      accessTokenType: "facebook_page",
+    }),
+  } as any);
+  assert.equal((await publisher.deleteInstagramMedia("parent-1")).status, "unsupported_connection");
 });
 
 test("rechaza error remoto sin convertirlo en eliminación confirmada", async () => {
@@ -102,6 +119,7 @@ test("rechaza error remoto sin convertirlo en eliminación confirmada", async ()
       expiresAt: null,
       scopes: ["instagram_basic", "instagram_manage_contents"],
       apiHost: "facebook",
+      accessTokenType: "facebook_user",
     }),
   } as any);
   try {

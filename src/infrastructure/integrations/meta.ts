@@ -126,10 +126,11 @@ export class MetaPublisher {
   async deleteInstagramMedia(mediaId: string): Promise<InstagramDeleteResult> {
     if (!mediaId.trim()) throw new Error("La nota no tiene un ID remoto de Instagram");
     const connection = await this.instagramConnections?.getDefault();
-    if (!connection || connection.apiHost !== "facebook") {
+    if (!connection || connection.apiHost !== "facebook" || connection.accessTokenType !== "facebook_user") {
       return {
         status: "unsupported_connection",
-        reason: "La eliminación requiere conexión Instagram API con Facebook Login y token de usuario de Facebook.",
+        reason:
+          "La eliminación requiere Instagram API con Facebook Login y token de usuario de Facebook; la conexión actual usa otro tipo de token.",
       };
     }
     const requiredScopes = ["instagram_basic", "instagram_manage_contents"];

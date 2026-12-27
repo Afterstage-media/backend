@@ -8,6 +8,7 @@ export type InstagramConnectionCredentials = {
   expiresAt: string | null;
   scopes: string[];
   apiHost?: "facebook" | "instagram";
+  accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
 };
 
 export type InstagramConnectionView = {
@@ -18,6 +19,7 @@ export type InstagramConnectionView = {
   connectedAt: string;
   updatedAt: string;
   apiHost: "facebook" | "instagram";
+  accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
 };
 
 type InstagramConnectionRecord = InstagramConnectionView & {
@@ -25,6 +27,7 @@ type InstagramConnectionRecord = InstagramConnectionView & {
   accessTokenEncrypted: string;
   connectedByUserId: string;
   apiHost?: "facebook" | "instagram";
+  accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
 };
 
 export type InstagramConnectionInput = {
@@ -35,6 +38,7 @@ export type InstagramConnectionInput = {
   scopes: string[];
   connectedByUserId: string;
   apiHost?: "facebook" | "instagram";
+  accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
 };
 
 export type InstagramConnectionStore = {
@@ -54,6 +58,7 @@ const viewOf = (record: InstagramConnectionRecord): InstagramConnectionView => (
   connectedAt: record.connectedAt,
   updatedAt: record.updatedAt,
   apiHost: record.apiHost ?? "instagram",
+  accessTokenType: record.accessTokenType ?? (record.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
 });
 
 export class MongoInstagramConnectionStore implements InstagramConnectionStore {
@@ -82,6 +87,7 @@ export class MongoInstagramConnectionStore implements InstagramConnectionStore {
       expiresAt: record.expiresAt,
       scopes: record.scopes,
       apiHost: record.apiHost ?? "instagram",
+      accessTokenType: record.accessTokenType ?? (record.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
     };
   }
 
@@ -104,6 +110,7 @@ export class MongoInstagramConnectionStore implements InstagramConnectionStore {
       expiresAt: input.expiresAt,
       scopes: [...new Set(input.scopes)].sort(),
       apiHost: input.apiHost ?? "instagram",
+      accessTokenType: input.accessTokenType ?? (input.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
       connectedAt: existing?.connectedAt ?? now,
       updatedAt: now,
       connectedByUserId: input.connectedByUserId,

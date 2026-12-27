@@ -212,6 +212,8 @@ export const exchangeInstagramCode = async (code: string) => {
         ? new Date(Date.now() + longPayload.expires_in * 1000).toISOString()
         : null,
     scopes: requestedScopes,
+    apiHost: "instagram" as const,
+    accessTokenType: "instagram_user" as const,
   };
 };
 
@@ -275,6 +277,7 @@ export const exchangeFacebookInstagramCode = async (code: string) => {
     expiresAt: null,
     scopes: facebookScopes,
     apiHost: "facebook" as const,
+    accessTokenType: "facebook_page" as const,
   };
 };
 
