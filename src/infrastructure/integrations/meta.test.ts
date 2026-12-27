@@ -50,7 +50,9 @@ test("elimina solo el media parent con conexión Facebook Login y confirma delet
   globalThis.fetch = (async (input, init) => {
     calls.push({ url: String(input), method: init?.method ?? "GET" });
     return calls.length === 1
-      ? new Response(JSON.stringify({ id: "parent-1", owner: "account-1", media_type: "CAROUSEL_ALBUM" }))
+      ? new Response(
+          JSON.stringify({ id: "parent-1", owner: "facebook-context-account-1", media_type: "CAROUSEL_ALBUM" }),
+        )
       : new Response(JSON.stringify({ success: true, deleted_id: "parent-1" }));
   }) as typeof fetch;
   const connection = {
@@ -65,6 +67,7 @@ test("elimina solo el media parent con conexión Facebook Login y confirma delet
     }),
     getDeletionAuthorization: async () => ({
       accountId: "account-1",
+      providerAccountId: "facebook-context-account-1",
       username: "afterstageok",
       facebookUserId: "owner-1",
       accessToken: "fixture-token",

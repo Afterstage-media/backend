@@ -155,7 +155,7 @@ export class MetaPublisher {
     if (!current) return { status: "not_found", mediaId };
     if (String(current.id ?? "") !== mediaId)
       throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
-    if (String(current.owner ?? "") !== connection.accountId) {
+    if (String(current.owner ?? "") !== (deletionAuthorization.providerAccountId ?? connection.accountId)) {
       throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
     }
     const url = new URL(graphUrl(encodeURIComponent(mediaId), "facebook"));
@@ -206,7 +206,7 @@ export class MetaPublisher {
     if (!item) return { status: "confirmed_absent", mediaId };
     if (String(item.id ?? "") !== mediaId)
       throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
-    if (String(item.owner ?? "") !== connection.accountId)
+    if (String(item.owner ?? "") !== (authorization.providerAccountId ?? connection.accountId))
       throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
     return {
       status: "visible",

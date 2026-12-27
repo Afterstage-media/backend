@@ -103,6 +103,7 @@ import {
   exchangeInstagramCode,
   facebookInstagramAuthorizationUrl,
   facebookInstagramDeletionAuthorizationUrl,
+  InstagramOAuthDiagnosticError,
   exchangeFacebookInstagramDeletionCode,
   instagramAuthorizationUrl,
   readInstagramOAuthState,
@@ -1629,7 +1630,11 @@ export const createApp = async (
       }
       if (oauthState.provider === "facebook-delete") {
         if (!oauthState.expectedAccountId) throw new Error("La cuenta profesional no quedó vinculada a la solicitud");
-        const authorization = await exchangeFacebookInstagramDeletionCode(code, oauthState.expectedAccountId);
+        const authorization = await exchangeFacebookInstagramDeletionCode(
+          code,
+          oauthState.expectedAccountId,
+          oauthState.expectedAccountUsername,
+        );
         await instagramConnections.setDeletionAuthorization({
           ...authorization,
           authorizedByUserId: oauthState.actorId,
@@ -1647,10 +1652,25 @@ export const createApp = async (
       const destination = `${(process.env.PUBLIC_BASE_URL ?? "/").replace(/\/$/, "")}/admin?instagram=connected`;
       response.redirect(destination || "/admin?instagram=connected");
     } catch (oauthError) {
-      log("error", "instagram_oauth_failed", {
-        error: oauthError instanceof Error ? oauthError.message : String(oauthError),
-      });
-      response.status(400).send("No se pudo conectar Instagram. Revisá la configuración de Meta e intentá nuevamente.");
+      if (oauthError instanceof InstagramOAuthDiagnosticError) {
+        log("error", "instagram_oauth_failed", { stage: oauthError.stage, reason: oauthError.reason });
+        const message =
+          oauthError.reason === "missing_scopes"
+            ? "Meta no otorgó todos los permisos de retiro. Revisá el consentimiento de Instagram y volvé a intentar."
+            : oauthError.reason === "no_pages"
+              ? "Facebook no encontró páginas disponibles para esta autorización. Revisá el acceso a la página vinculada con Instagram."
+              : oauthError.reason === "account_not_found"
+                ? "Facebook no encontró la cuenta de Instagram conectada entre tus páginas autorizadas. Verificá que sea la misma cuenta y que tengas acceso a su página."
+                : "Meta no pudo completar la autorización de retiro. Revisá los permisos y la configuración de Meta e intentá nuevamente.";
+        response.status(400).send(message);
+      } else {
+        log("error", "instagram_oauth_failed", { stage: "callback", reason: "internal_error" });
+        response
+          .status(400)
+          .send(
+            "No se pudo completar la autorización de retiro. Revisá la configuración de Meta e intentá nuevamente.",
+          );
+      }
     }
   });
 
@@ -2022,7 +2042,7 @@ export const createApp = async (
           .json({ error: "Conectá primero la cuenta profesional de Instagram que se va a administrar" });
         return;
       }
-      response.redirect(facebookInstagramDeletionAuthorizationUrl(actor.id, connection.accountId));
+      response.redirect(facebookInstagramDeletionAuthorizationUrl(actor.id, connection.accountId, connection.username));
     },
   );
   app.delete(

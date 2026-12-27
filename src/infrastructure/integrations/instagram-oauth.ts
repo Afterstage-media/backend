@@ -14,7 +14,18 @@ type OAuthState = {
   expiresAt: number;
   provider?: "instagram" | "facebook" | "facebook-delete";
   expectedAccountId?: string;
+  expectedAccountUsername?: string;
 };
+
+export class InstagramOAuthDiagnosticError extends Error {
+  constructor(
+    readonly stage: "token_exchange" | "permissions" | "facebook_user" | "page_discovery" | "account_match",
+    readonly reason: "meta_rejected" | "missing_scopes" | "no_pages" | "account_not_found" | "network_or_response",
+  ) {
+    super(`Instagram OAuth ${stage}: ${reason}`);
+    this.name = "InstagramOAuthDiagnosticError";
+  }
+}
 
 const requireConfig = (name: string): string => {
   const value = process.env[name];
@@ -42,6 +53,7 @@ export const createInstagramOAuthState = (
   actorId: string,
   provider: "instagram" | "facebook" | "facebook-delete" = "instagram",
   expectedAccountId?: string,
+  expectedAccountUsername?: string,
 ): string => {
   const payload = encode({
     actorId,
@@ -49,6 +61,7 @@ export const createInstagramOAuthState = (
     expiresAt: Date.now() + 10 * 60_000,
     provider,
     ...(expectedAccountId ? { expectedAccountId } : {}),
+    ...(expectedAccountUsername ? { expectedAccountUsername } : {}),
   });
   return `${payload}.${sign(payload)}`;
 };
@@ -108,13 +121,20 @@ export const facebookInstagramAuthorizationUrl = (actorId: string): string => {
   return url.toString();
 };
 
-export const facebookInstagramDeletionAuthorizationUrl = (actorId: string, expectedAccountId: string): string => {
+export const facebookInstagramDeletionAuthorizationUrl = (
+  actorId: string,
+  expectedAccountId: string,
+  expectedAccountUsername?: string,
+): string => {
   const url = new URL(`https://www.facebook.com/${process.env.META_API_VERSION ?? "v24.0"}/dialog/oauth`);
   url.searchParams.set("client_id", requireConfig("META_INSTAGRAM_APP_ID"));
   url.searchParams.set("redirect_uri", instagramRedirectUri());
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", facebookDeletionScopes.join(","));
-  url.searchParams.set("state", createInstagramOAuthState(actorId, "facebook-delete", expectedAccountId));
+  url.searchParams.set(
+    "state",
+    createInstagramOAuthState(actorId, "facebook-delete", expectedAccountId, expectedAccountUsername),
+  );
   return url.toString();
 };
 
@@ -309,7 +329,11 @@ export const exchangeFacebookInstagramCode = async (code: string) => {
 };
 
 /** Consent-only flow for a Facebook User token; the existing Page/Instagram token is left intact. */
-export const exchangeFacebookInstagramDeletionCode = async (code: string, expectedAccountId: string) => {
+export const exchangeFacebookInstagramDeletionCode = async (
+  code: string,
+  expectedAccountId: string,
+  expectedAccountUsername?: string,
+) => {
   const version = process.env.META_API_VERSION ?? "v24.0";
   const clientId = requireConfig("META_INSTAGRAM_APP_ID");
   const clientSecret = requireConfig("META_INSTAGRAM_APP_SECRET");
@@ -340,7 +364,7 @@ export const exchangeFacebookInstagramDeletionCode = async (code: string, expect
 
   const permissionsUrl = new URL(`https://graph.facebook.com/${version}/me/permissions`);
   permissionsUrl.searchParams.set("access_token", accessToken);
-  const permissionsResponse = await getMetaJson(permissionsUrl);
+  const permissionsResponse = await getMetaJson(permissionsUrl, "permissions");
   const permissionRows = Array.isArray(permissionsResponse.data)
     ? (permissionsResponse.data as Array<{ permission?: string; status?: string }>)
     : [];
@@ -350,19 +374,19 @@ export const exchangeFacebookInstagramDeletionCode = async (code: string, expect
   const missing = ["instagram_basic", "instagram_manage_contents", "pages_show_list", "pages_read_engagement"].filter(
     (scope) => !grantedScopes.includes(scope),
   );
-  if (missing.length) throw new Error(`Meta no otorgó los permisos requeridos: ${missing.join(", ")}`);
+  if (missing.length) throw new InstagramOAuthDiagnosticError("permissions", "missing_scopes");
 
   const meUrl = new URL(`https://graph.facebook.com/${version}/me`);
   meUrl.searchParams.set("fields", "id");
   meUrl.searchParams.set("access_token", accessToken);
-  const me = await getMetaJson(meUrl);
+  const me = await getMetaJson(meUrl, "facebook_user");
   if (typeof me.id !== "string" && typeof me.id !== "number")
     throw new Error("Meta no devolvió el usuario de Facebook");
 
   const pagesUrl = new URL(`https://graph.facebook.com/${version}/me/accounts`);
   pagesUrl.searchParams.set("fields", "id,name,instagram_business_account{id,username}");
   pagesUrl.searchParams.set("access_token", accessToken);
-  const pagesResult = await getMetaJson(pagesUrl);
+  const pagesResult = await getMetaJson(pagesUrl, "page_discovery");
   const pages = Array.isArray(pagesResult.data)
     ? (pagesResult.data as Array<{
         id?: string;
@@ -370,11 +394,24 @@ export const exchangeFacebookInstagramDeletionCode = async (code: string, expect
         instagram_business_account?: { id?: string; username?: string };
       }>)
     : [];
-  const selected = pages.find((page) => page.instagram_business_account?.id === expectedAccountId);
+  const selected = pages.find((page) => {
+    const account = page.instagram_business_account;
+    if (!account) return false;
+    if (account.id === expectedAccountId) return true;
+    return Boolean(
+      expectedAccountUsername && account.username?.toLowerCase() === expectedAccountUsername.toLowerCase(),
+    );
+  });
   if (!selected?.instagram_business_account?.id)
-    throw new Error("El usuario no tiene acceso a una Página vinculada con la cuenta de Instagram conectada");
+    throw new InstagramOAuthDiagnosticError(
+      pages.length ? "account_match" : "page_discovery",
+      pages.length ? "account_not_found" : "no_pages",
+    );
   return {
-    accountId: selected.instagram_business_account.id,
+    // Keep the original Instagram Login identity as the canonical connection key;
+    // Facebook Login can return the same account under a different API ID namespace.
+    accountId: expectedAccountId,
+    providerAccountId: selected.instagram_business_account.id,
     username: selected.instagram_business_account.username ?? selected.instagram_business_account.id,
     facebookUserId: String(me.id),
     accessToken,
@@ -386,21 +423,23 @@ export const exchangeFacebookInstagramDeletionCode = async (code: string, expect
   };
 };
 
-const getMetaJson = async (url: URL): Promise<Record<string, unknown>> => {
+const getMetaJson = async (
+  url: URL,
+  stage: InstagramOAuthDiagnosticError["stage"] = "token_exchange",
+): Promise<Record<string, unknown>> => {
   let response: Response;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  } catch (error) {
-    throw new Error(`Meta OAuth request falló: ${error instanceof Error ? error.message : String(error)}`);
+  } catch {
+    throw new InstagramOAuthDiagnosticError(stage, "network_or_response");
   }
   let payload: Record<string, unknown>;
   try {
     payload = (await response.json()) as Record<string, unknown>;
   } catch {
-    throw new Error(`Meta devolvió una respuesta inválida (${response.status})`);
+    throw new InstagramOAuthDiagnosticError(stage, "network_or_response");
   }
   const error = payload.error as { message?: string; code?: number } | undefined;
-  if (!response.ok || error)
-    throw new Error(`Meta OAuth ${error?.code ?? response.status}: ${error?.message ?? "error desconocido"}`);
+  if (!response.ok || error) throw new InstagramOAuthDiagnosticError(stage, "meta_rejected");
   return payload;
 };

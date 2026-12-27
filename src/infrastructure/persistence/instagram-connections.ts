@@ -13,7 +13,10 @@ export type InstagramConnectionCredentials = {
 };
 
 export type InstagramDeletionAuthorizationCredentials = {
+  /** Canonical connection ID from Instagram Login. */
   accountId: string;
+  /** Instagram Professional Account ID returned by Facebook Login Page discovery. */
+  providerAccountId?: string;
   username: string;
   facebookUserId: string;
   accessToken: string;
