@@ -9,7 +9,24 @@ export type InstagramConnectionCredentials = {
   scopes: string[];
   apiHost?: "facebook" | "instagram";
   accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
+  deletionAuthorization?: InstagramDeletionAuthorizationCredentials;
 };
+
+export type InstagramDeletionAuthorizationCredentials = {
+  accountId: string;
+  username: string;
+  facebookUserId: string;
+  accessToken: string;
+  expiresAt: string | null;
+  scopes: string[];
+  authorizedByUserId: string;
+  authorizedAt: string;
+};
+
+export type InstagramDeletionAuthorizationView = Pick<
+  InstagramDeletionAuthorizationCredentials,
+  "accountId" | "expiresAt" | "scopes" | "authorizedByUserId" | "authorizedAt"
+> & { configured: true };
 
 export type InstagramConnectionView = {
   accountId: string;
@@ -20,14 +37,17 @@ export type InstagramConnectionView = {
   updatedAt: string;
   apiHost: "facebook" | "instagram";
   accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
+  deletionAuthorization?: InstagramDeletionAuthorizationView;
 };
 
-type InstagramConnectionRecord = InstagramConnectionView & {
+type InstagramConnectionRecord = Omit<InstagramConnectionView, "deletionAuthorization"> & {
   _id: string;
   accessTokenEncrypted: string;
   connectedByUserId: string;
   apiHost?: "facebook" | "instagram";
   accessTokenType?: "instagram_user" | "facebook_user" | "facebook_page";
+  deletionAuthorizationEncrypted?: string;
+  deletionAuthorization?: Omit<InstagramDeletionAuthorizationCredentials, "accessToken">;
 };
 
 export type InstagramConnectionInput = {
@@ -48,6 +68,8 @@ export type InstagramConnectionStore = {
   updateAccessToken(accountId: string, accessToken: string, expiresAt: string): Promise<void>;
   upsert(input: InstagramConnectionInput): Promise<InstagramConnectionView>;
   remove(accountId: string): Promise<boolean>;
+  getDeletionAuthorization(accountId: string): Promise<InstagramDeletionAuthorizationCredentials | undefined>;
+  setDeletionAuthorization(input: InstagramDeletionAuthorizationCredentials): Promise<void>;
 };
 
 const viewOf = (record: InstagramConnectionRecord): InstagramConnectionView => ({
@@ -59,6 +81,18 @@ const viewOf = (record: InstagramConnectionRecord): InstagramConnectionView => (
   updatedAt: record.updatedAt,
   apiHost: record.apiHost ?? "instagram",
   accessTokenType: record.accessTokenType ?? (record.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
+  ...(record.deletionAuthorization
+    ? {
+        deletionAuthorization: {
+          accountId: record.deletionAuthorization.accountId,
+          expiresAt: record.deletionAuthorization.expiresAt,
+          scopes: record.deletionAuthorization.scopes,
+          authorizedByUserId: record.deletionAuthorization.authorizedByUserId,
+          authorizedAt: record.deletionAuthorization.authorizedAt,
+          configured: true as const,
+        },
+      }
+    : {}),
 });
 
 export class MongoInstagramConnectionStore implements InstagramConnectionStore {
@@ -88,6 +122,14 @@ export class MongoInstagramConnectionStore implements InstagramConnectionStore {
       scopes: record.scopes,
       apiHost: record.apiHost ?? "instagram",
       accessTokenType: record.accessTokenType ?? (record.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
+      ...(record.deletionAuthorization && record.deletionAuthorizationEncrypted
+        ? {
+            deletionAuthorization: {
+              ...record.deletionAuthorization,
+              accessToken: decryptSecret(record.deletionAuthorizationEncrypted),
+            },
+          }
+        : {}),
     };
   }
 
@@ -111,6 +153,10 @@ export class MongoInstagramConnectionStore implements InstagramConnectionStore {
       scopes: [...new Set(input.scopes)].sort(),
       apiHost: input.apiHost ?? "instagram",
       accessTokenType: input.accessTokenType ?? (input.apiHost === "facebook" ? "facebook_page" : "instagram_user"),
+      ...(existing?.deletionAuthorization ? { deletionAuthorization: existing.deletionAuthorization } : {}),
+      ...(existing?.deletionAuthorizationEncrypted
+        ? { deletionAuthorizationEncrypted: existing.deletionAuthorizationEncrypted }
+        : {}),
       connectedAt: existing?.connectedAt ?? now,
       updatedAt: now,
       connectedByUserId: input.connectedByUserId,
@@ -121,6 +167,30 @@ export class MongoInstagramConnectionStore implements InstagramConnectionStore {
 
   async remove(accountId: string): Promise<boolean> {
     return (await this.collection.deleteOne({ accountId })).deletedCount === 1;
+  }
+
+  async getDeletionAuthorization(accountId: string): Promise<InstagramDeletionAuthorizationCredentials | undefined> {
+    const record = await this.collection.findOne({ accountId });
+    if (!record?.deletionAuthorization || !record.deletionAuthorizationEncrypted) return undefined;
+    return {
+      ...record.deletionAuthorization,
+      accessToken: decryptSecret(record.deletionAuthorizationEncrypted),
+    };
+  }
+
+  async setDeletionAuthorization(input: InstagramDeletionAuthorizationCredentials): Promise<void> {
+    const { accessToken, ...metadata } = input;
+    const result = await this.collection.updateOne(
+      { accountId: input.accountId },
+      {
+        $set: {
+          deletionAuthorization: metadata,
+          deletionAuthorizationEncrypted: encryptSecret(accessToken),
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    );
+    if (!result.matchedCount) throw new Error("La cuenta de Instagram vinculada ya no está disponible");
   }
 }
 

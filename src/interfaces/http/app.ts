@@ -102,6 +102,8 @@ import {
   exchangeFacebookInstagramCode,
   exchangeInstagramCode,
   facebookInstagramAuthorizationUrl,
+  facebookInstagramDeletionAuthorizationUrl,
+  exchangeFacebookInstagramDeletionCode,
   instagramAuthorizationUrl,
   readInstagramOAuthState,
 } from "../../infrastructure/integrations/instagram-oauth.js";
@@ -1625,6 +1627,18 @@ export const createApp = async (
         response.status(503).send("La conexión con Instagram no está configurada en Afterstage.");
         return;
       }
+      if (oauthState.provider === "facebook-delete") {
+        if (!oauthState.expectedAccountId) throw new Error("La cuenta profesional no quedó vinculada a la solicitud");
+        const authorization = await exchangeFacebookInstagramDeletionCode(code, oauthState.expectedAccountId);
+        await instagramConnections.setDeletionAuthorization({
+          ...authorization,
+          authorizedByUserId: oauthState.actorId,
+          authorizedAt: new Date().toISOString(),
+        });
+        const destination = `${(process.env.PUBLIC_BASE_URL ?? "/").replace(/\/$/, "")}/admin/instagram?instagram=delete-authorized`;
+        response.redirect(destination || "/admin/instagram?instagram=delete-authorized");
+        return;
+      }
       const connection =
         oauthState.provider === "facebook"
           ? await exchangeFacebookInstagramCode(code)
@@ -1944,7 +1958,14 @@ export const createApp = async (
       response.status(503).json({ error: "La conexión con Instagram no está configurada" });
       return;
     }
-    response.json({ connections: await instagramConnections.list() });
+    const connections = await instagramConnections.list();
+    const appId = process.env.META_INSTAGRAM_APP_ID;
+    response.json({
+      connections,
+      metaAppPermissionsUrl: appId
+        ? `https://developers.facebook.com/apps/${encodeURIComponent(appId)}/app-review/permissions/`
+        : null,
+    });
   });
   app.get(
     "/api/integrations/instagram/connect",
@@ -1978,6 +1999,30 @@ export const createApp = async (
         return;
       }
       response.redirect(facebookInstagramAuthorizationUrl(actor.id));
+    },
+  );
+  app.get(
+    "/api/integrations/instagram/connect-facebook-delete",
+    requireRole("admin"),
+    requireSecureTransport,
+    async (request, response) => {
+      const actor = (request as typeof request & { actor?: { id: string } }).actor;
+      if (!instagramConnections) {
+        response.status(503).json({ error: "La conexión con Instagram no está configurada" });
+        return;
+      }
+      if (!actor) {
+        response.status(401).json({ error: "No autorizado" });
+        return;
+      }
+      const connection = await instagramConnections.getDefault();
+      if (!connection) {
+        response
+          .status(409)
+          .json({ error: "Conectá primero la cuenta profesional de Instagram que se va a administrar" });
+        return;
+      }
+      response.redirect(facebookInstagramDeletionAuthorizationUrl(actor.id, connection.accountId));
     },
   );
   app.delete(

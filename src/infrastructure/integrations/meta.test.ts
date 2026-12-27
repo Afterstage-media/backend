@@ -63,6 +63,16 @@ test("elimina solo el media parent con conexión Facebook Login y confirma delet
       apiHost: "facebook" as const,
       accessTokenType: "facebook_user" as const,
     }),
+    getDeletionAuthorization: async () => ({
+      accountId: "account-1",
+      username: "afterstageok",
+      facebookUserId: "owner-1",
+      accessToken: "fixture-token",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      authorizedByUserId: "owner-1",
+      authorizedAt: "2026-12-27T15:00:00.000Z",
+    }),
   };
   try {
     const result = await new MetaPublisher(undefined, connection as any).deleteInstagramMedia("parent-1");
@@ -88,8 +98,7 @@ test("rechaza conexión Instagram Login sin intentar borrar", async () => {
   } as any);
   assert.deepEqual(await publisher.deleteInstagramMedia("parent-1"), {
     status: "unsupported_connection",
-    reason:
-      "La eliminación requiere Instagram API con Facebook Login y token de usuario de Facebook; la conexión actual usa otro tipo de token.",
+    reason: "Falta la autorización de eliminación consentida con Facebook Login para esta cuenta.",
   });
 });
 
@@ -121,9 +130,45 @@ test("rechaza error remoto sin convertirlo en eliminación confirmada", async ()
       apiHost: "facebook",
       accessTokenType: "facebook_user",
     }),
+    getDeletionAuthorization: async () => ({
+      accountId: "account-1",
+      username: "x",
+      facebookUserId: "owner-1",
+      accessToken: "fixture-token",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      authorizedByUserId: "owner-1",
+      authorizedAt: "2026-12-27T15:00:00.000Z",
+    }),
   } as any);
   try {
     await assert.rejects(() => publisher.deleteInstagramMedia("parent-1"), InstagramDeleteError);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test("un error Graph de objeto no disponible no se interpreta como ausencia confirmada", async () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { code: 100, message: "Unsupported get request" } }), {
+      status: 400,
+    })) as typeof fetch;
+  const publisher = new MetaPublisher(undefined, {
+    getDefault: async () => ({ accountId: "account-1" }),
+    getDeletionAuthorization: async () => ({
+      accountId: "account-1",
+      username: "x",
+      facebookUserId: "owner-1",
+      accessToken: "fixture-token",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      authorizedByUserId: "owner-1",
+      authorizedAt: "2026-12-27T15:00:00.000Z",
+    }),
+  } as any);
+  try {
+    await assert.rejects(() => publisher.verifyInstagramRemoval("parent-1"), InstagramDeleteError);
   } finally {
     globalThis.fetch = previous;
   }

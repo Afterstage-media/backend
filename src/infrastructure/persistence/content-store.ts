@@ -37,7 +37,7 @@ export interface ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
-          | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -59,10 +59,12 @@ export interface ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
-          | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined>;
+  claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean>;
+  releaseInstagramRemoval(id: string, attemptId: string): Promise<void>;
   recordInstagramMetrics(id: string, observation: InstagramMetricObservation): Promise<boolean>;
   recordInstagramAccount(observation: InstagramAccountObservation): Promise<void>;
   instagramAccounts(): Promise<InstagramAccountObservation[]>;
@@ -236,6 +238,7 @@ export class ContentStore implements ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -275,6 +278,7 @@ export class ContentStore implements ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -293,6 +297,45 @@ export class ContentStore implements ContentRepository {
       database.contents[index] = updated;
       await this.write(database);
       return updated;
+    });
+  }
+
+  async claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const index = database.contents.findIndex(
+        (item) =>
+          item.id === id &&
+          item.status === "published" &&
+          item.instagramRemoval?.status !== "owner_reported" &&
+          item.instagramRemoval?.status !== "removed" &&
+          (!item.instagramRemovalAttempt || item.instagramRemovalAttempt.startedAt < staleBefore),
+      );
+      if (index < 0) return false;
+      const current = database.contents[index]!;
+      database.contents[index] = {
+        ...current,
+        instagramRemovalAttempt: { attemptId, startedAt: new Date().toISOString() },
+        updatedAt: new Date().toISOString(),
+      };
+      await this.write(database);
+      return true;
+    });
+  }
+
+  async releaseInstagramRemoval(id: string, attemptId: string): Promise<void> {
+    await this.serialize(async () => {
+      const database = await this.read();
+      const index = database.contents.findIndex(
+        (item) => item.id === id && item.instagramRemovalAttempt?.attemptId === attemptId,
+      );
+      if (index < 0) return;
+      database.contents[index] = {
+        ...database.contents[index]!,
+        instagramRemovalAttempt: null,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.write(database);
     });
   }
 

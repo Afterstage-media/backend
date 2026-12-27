@@ -2444,6 +2444,65 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "registrar_retiro_manual_instagram",
+    {
+      title: "Registrar retirada manual de Instagram",
+      description:
+        "Registra que el titular informó haber retirado una publicación. No llama a Meta ni cambia el estado remoto. El registro bloquea la republicación desde esta nota y puede verificarse con la herramienta separada.",
+      inputSchema: { id: z.string().trim().min(1).max(180), reason: z.string().trim().min(5).max(500) },
+      outputSchema: noteOutputSchema,
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+    },
+    async ({ id, reason }, extra) => {
+      const actor = authFromExtra(extra, "instagram:delete");
+      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      const note = await manager.recordOwnerReportedInstagramRemoval(id, actor.userId, reason);
+      log("info", "instagram_manual_removal_reported", {
+        contentId: id,
+        actorId: actor.userId,
+        mediaId: note.remoteIds.instagram,
+      });
+      return textResult(publicNote(note));
+    },
+  );
+
+  registerTool(
+    "verificar_retiro_instagram",
+    {
+      title: "Verificar retirada de Instagram",
+      description:
+        "Consulta el media ID exacto ante Meta usando la autorización consentida de Facebook Login. No envía DELETE. Si Meta no permite distinguir ausencia de falta de permisos, conserva el estado como no verificado.",
+      inputSchema: { id: z.string().trim().min(1).max(180) },
+      outputSchema: z.object({
+        status: z.enum(["verified_present", "verified_absent", "unverified"]),
+        note: noteOutputSchema,
+        permalink: z.string().url().optional(),
+        reason: z.string().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+    },
+    async ({ id }, extra) => {
+      const actor = authFromExtra(extra, "instagram:delete");
+      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      const result = await manager.verifyOwnerReportedInstagramRemoval(id);
+      log("info", "instagram_removal_verification", {
+        contentId: id,
+        actorId: actor.userId,
+        status: result.status,
+        mediaId: result.note.instagramRemoval?.mediaId,
+      });
+      return textResult({
+        status: result.status,
+        note: publicNote(result.note),
+        ...(result.permalink ? { permalink: result.permalink } : {}),
+        ...(result.reason ? { reason: result.reason } : {}),
+      });
+    },
+  );
+
+  registerTool(
     "crear_carrusel_instagram",
     {
       title: "Crear carrusel de Instagram",

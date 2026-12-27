@@ -8,7 +8,13 @@ const requestedScopes = [
   "instagram_business_manage_insights",
 ];
 
-type OAuthState = { actorId: string; nonce: string; expiresAt: number; provider?: "instagram" | "facebook" };
+type OAuthState = {
+  actorId: string;
+  nonce: string;
+  expiresAt: number;
+  provider?: "instagram" | "facebook" | "facebook-delete";
+  expectedAccountId?: string;
+};
 
 const requireConfig = (name: string): string => {
   const value = process.env[name];
@@ -34,13 +40,15 @@ const sign = (value: string): string => createHmac("sha256", stateKey()).update(
 
 export const createInstagramOAuthState = (
   actorId: string,
-  provider: "instagram" | "facebook" = "instagram",
+  provider: "instagram" | "facebook" | "facebook-delete" = "instagram",
+  expectedAccountId?: string,
 ): string => {
   const payload = encode({
     actorId,
     nonce: randomBytes(16).toString("base64url"),
     expiresAt: Date.now() + 10 * 60_000,
     provider,
+    ...(expectedAccountId ? { expectedAccountId } : {}),
   });
   return `${payload}.${sign(payload)}`;
 };
@@ -81,6 +89,8 @@ const facebookScopes = [
   "business_management",
 ];
 
+const facebookDeletionScopes = [...facebookScopes, "instagram_manage_contents"];
+
 export const facebookInstagramAuthorizationUrl = (actorId: string): string => {
   const url = new URL(`https://www.facebook.com/${process.env.META_API_VERSION ?? "v24.0"}/dialog/oauth`);
   url.searchParams.set("client_id", requireConfig("META_INSTAGRAM_APP_ID"));
@@ -88,6 +98,16 @@ export const facebookInstagramAuthorizationUrl = (actorId: string): string => {
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", facebookScopes.join(","));
   url.searchParams.set("state", createInstagramOAuthState(actorId, "facebook"));
+  return url.toString();
+};
+
+export const facebookInstagramDeletionAuthorizationUrl = (actorId: string, expectedAccountId: string): string => {
+  const url = new URL(`https://www.facebook.com/${process.env.META_API_VERSION ?? "v24.0"}/dialog/oauth`);
+  url.searchParams.set("client_id", requireConfig("META_INSTAGRAM_APP_ID"));
+  url.searchParams.set("redirect_uri", instagramRedirectUri());
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", facebookDeletionScopes.join(","));
+  url.searchParams.set("state", createInstagramOAuthState(actorId, "facebook-delete", expectedAccountId));
   return url.toString();
 };
 
@@ -278,6 +298,84 @@ export const exchangeFacebookInstagramCode = async (code: string) => {
     scopes: facebookScopes,
     apiHost: "facebook" as const,
     accessTokenType: "facebook_page" as const,
+  };
+};
+
+/** Consent-only flow for a Facebook User token; the existing Page/Instagram token is left intact. */
+export const exchangeFacebookInstagramDeletionCode = async (code: string, expectedAccountId: string) => {
+  const version = process.env.META_API_VERSION ?? "v24.0";
+  const clientId = requireConfig("META_INSTAGRAM_APP_ID");
+  const clientSecret = requireConfig("META_INSTAGRAM_APP_SECRET");
+  const redirectUri = instagramRedirectUri();
+  const tokenUrl = new URL(`https://graph.facebook.com/${version}/oauth/access_token`);
+  for (const [key, value] of Object.entries({
+    client_id: clientId,
+    client_secret: clientSecret,
+    redirect_uri: redirectUri,
+    code,
+  }))
+    tokenUrl.searchParams.set(key, value);
+  const shortLived = await getMetaJson(tokenUrl);
+  if (typeof shortLived.access_token !== "string") throw new Error("Meta no devolvió un token de usuario de Facebook");
+
+  const longUrl = new URL(`https://graph.facebook.com/${version}/oauth/access_token`);
+  for (const [key, value] of Object.entries({
+    grant_type: "fb_exchange_token",
+    client_id: clientId,
+    client_secret: clientSecret,
+    fb_exchange_token: shortLived.access_token,
+  }))
+    longUrl.searchParams.set(key, value);
+  const longLived = await getMetaJson(longUrl);
+  if (typeof longLived.access_token !== "string")
+    throw new Error("Meta no devolvió un token de usuario de larga duración");
+  const accessToken = longLived.access_token;
+
+  const permissionsUrl = new URL(`https://graph.facebook.com/${version}/me/permissions`);
+  permissionsUrl.searchParams.set("access_token", accessToken);
+  const permissionsResponse = await getMetaJson(permissionsUrl);
+  const permissionRows = Array.isArray(permissionsResponse.data)
+    ? (permissionsResponse.data as Array<{ permission?: string; status?: string }>)
+    : [];
+  const grantedScopes = permissionRows
+    .filter((entry) => entry.status === "granted")
+    .map((entry) => entry.permission ?? "");
+  const missing = ["instagram_basic", "instagram_manage_contents", "pages_show_list"].filter(
+    (scope) => !grantedScopes.includes(scope),
+  );
+  if (missing.length) throw new Error(`Meta no otorgó los permisos requeridos: ${missing.join(", ")}`);
+
+  const meUrl = new URL(`https://graph.facebook.com/${version}/me`);
+  meUrl.searchParams.set("fields", "id");
+  meUrl.searchParams.set("access_token", accessToken);
+  const me = await getMetaJson(meUrl);
+  if (typeof me.id !== "string" && typeof me.id !== "number")
+    throw new Error("Meta no devolvió el usuario de Facebook");
+
+  const pagesUrl = new URL(`https://graph.facebook.com/${version}/me/accounts`);
+  pagesUrl.searchParams.set("fields", "id,name,instagram_business_account{id,username}");
+  pagesUrl.searchParams.set("access_token", accessToken);
+  const pagesResult = await getMetaJson(pagesUrl);
+  const pages = Array.isArray(pagesResult.data)
+    ? (pagesResult.data as Array<{
+        id?: string;
+        name?: string;
+        instagram_business_account?: { id?: string; username?: string };
+      }>)
+    : [];
+  const selected = pages.find((page) => page.instagram_business_account?.id === expectedAccountId);
+  if (!selected?.instagram_business_account?.id)
+    throw new Error("El usuario no tiene acceso a una Página vinculada con la cuenta de Instagram conectada");
+  return {
+    accountId: selected.instagram_business_account.id,
+    username: selected.instagram_business_account.username ?? selected.instagram_business_account.id,
+    facebookUserId: String(me.id),
+    accessToken,
+    expiresAt:
+      typeof longLived.expires_in === "number"
+        ? new Date(Date.now() + longLived.expires_in * 1000).toISOString()
+        : null,
+    scopes: grantedScopes,
   };
 };
 

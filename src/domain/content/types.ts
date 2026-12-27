@@ -177,13 +177,21 @@ export type ContentItem = ContentInput & {
   instagramMetrics?: InstagramMetrics | null;
   instagramMediaPublishedAt?: string | null;
   instagramRemoval?: {
-    status: "removed";
+    status: "owner_reported" | "removed";
     mediaId: string;
     actorId: string;
     reason: string;
-    removedAt: string;
-    remoteOutcome: "deleted" | "already_absent";
+    reportedAt: string;
+    removedAt?: string;
+    remoteOutcome?: "deleted" | "already_absent";
+    verification?: {
+      status: "verified_present" | "verified_absent" | "unverified";
+      checkedAt: string;
+      permalink?: string;
+      reason?: string;
+    };
   } | null;
+  instagramRemovalAttempt?: { attemptId: string; startedAt: string } | null;
   instagramMetricObservations?: InstagramMetricObservation[];
   publicationEvents?: import("./publication-events.js").PublicationReadyEvent[];
 };
