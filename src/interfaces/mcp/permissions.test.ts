@@ -7,6 +7,18 @@ import { PressManager } from "../../application/press-manager.js";
 import { MemoryMcpOAuthStore, McpOAuthProvider } from "./oauth.js";
 import { canUseTool } from "./policy.js";
 
+test("instagram:delete sigue el acceso web de admin y permiso explícito para otros roles", () => {
+  const tools = ["eliminar_publicacion_instagram", "registrar_retiro_manual_instagram", "verificar_retiro_instagram"];
+  for (const name of tools) {
+    assert.equal(canUseTool({ roles: ["admin"], permissions: [] }, ["instagram:delete"], name), true);
+    assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, ["instagram:delete"], name), false);
+    assert.equal(
+      canUseTool({ roles: ["social"], permissions: ["instagram:delete"] }, ["instagram:delete"], name),
+      true,
+    );
+  }
+});
+
 test("UI y MCP aplican permisos vigentes por workspace y límites del grant", async (context) => {
   const previous = {
     workspace: process.env.AFTERSTAGE_WORKSPACE_ID,
