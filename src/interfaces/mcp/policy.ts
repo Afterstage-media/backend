@@ -90,6 +90,8 @@ export const toolScopes: Record<string, readonly McpScope[]> = {
   publicar_nota_instagram: ["instagram:publish"],
   programar_extra_editorial_instagram: ["instagram:publish"],
   eliminar_publicacion_instagram: ["instagram:delete"],
+  registrar_retiro_manual_instagram: ["instagram:delete"],
+  verificar_retiro_instagram: ["instagram:delete"],
   crear_carrusel_instagram: ["notes:write"],
   crear_grafica_tipografica_instagram: ["notes:write"],
   buscar_fotos_instagram: ["notes:read"],

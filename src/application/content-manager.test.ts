@@ -65,6 +65,12 @@ test("retira una sola publicación remota, conserva métricas e historial y no r
       fetchedAt: "2026-12-27T14:10:00.000Z",
     },
   });
+  const claims = await Promise.all([
+    manager.store.claimInstagramRemoval(item.id, "attempt-a", new Date(Date.now() - 600_000).toISOString()),
+    manager.store.claimInstagramRemoval(item.id, "attempt-b", new Date(Date.now() - 600_000).toISOString()),
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  await manager.store.releaseInstagramRemoval(item.id, claims[0] ? "attempt-a" : "attempt-b");
   const first = await manager.removeInstagramPublication(item.id, "actor-1", "Retirada solicitada por el editor");
   const second = await manager.removeInstagramPublication(item.id, "actor-1", "Reintento idempotente");
   assert.equal(first.status, "removed");
@@ -73,6 +79,62 @@ test("retira una sola publicación remota, conserva métricas e historial y no r
   assert.equal(first.note.remoteIds.instagram, "parent-media");
   assert.equal(first.note.instagramMetrics?.likes, 10);
   assert.equal(first.note.instagramRemoval?.remoteOutcome, "deleted");
+});
+
+test("una retirada declarada preserva historial, bloquea republicación y solo se confirma con ausencia remota", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-owner-removal-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let deleteCalls = 0;
+  let verification: any = { status: "unsupported_connection", reason: "Falta consentimiento" };
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      deleteInstagramMedia: async () => {
+        deleteCalls += 1;
+        return { status: "deleted", mediaId: "parent-media" };
+      },
+      verifyInstagramRemoval: async () => verification,
+    } as any,
+  );
+  const item = await manager.create({ title: "Carrusel ya retirado", channels: ["instagram"], type: "carousel" });
+  await manager.store.update(item.id, {
+    status: "published",
+    publishedAt: "2026-12-27T14:00:00.000Z",
+    remoteIds: { instagram: "parent-media" },
+    instagramMetrics: {
+      likes: 7,
+      comments: 0,
+      saves: 1,
+      shares: 0,
+      reach: 8,
+      impressions: 0,
+      plays: 0,
+      totalInteractions: 7,
+      fetchedAt: "2026-12-27T14:10:00.000Z",
+    },
+  });
+  const reported = await manager.recordOwnerReportedInstagramRemoval(
+    item.id,
+    "owner-1",
+    "Fede informó retirada manual",
+  );
+  assert.equal(reported.instagramRemoval?.status, "owner_reported");
+  assert.equal(reported.remoteIds.instagram, "parent-media");
+  assert.equal(reported.instagramMetrics?.likes, 7);
+  await assert.rejects(
+    () => manager.removeInstagramPublication(item.id, "owner-1", "no repetir"),
+    /declarada por el titular/,
+  );
+  await assert.rejects(() => manager.repostInstagram(item.id), /retirada/);
+  assert.equal(deleteCalls, 0);
+  assert.equal((await manager.verifyOwnerReportedInstagramRemoval(item.id)).status, "unverified");
+  verification = { status: "confirmed_absent", mediaId: "parent-media" };
+  const reconciled = await manager.verifyOwnerReportedInstagramRemoval(item.id);
+  assert.equal(reconciled.status, "verified_absent");
+  assert.equal(reconciled.note.instagramRemoval?.status, "removed");
+  assert.equal(reconciled.note.instagramRemoval?.remoteOutcome, "already_absent");
+  assert.equal(deleteCalls, 0);
 });
 
 test("permite programar/publicar fotos sin bloquear por revisión de derechos", async (context) => {

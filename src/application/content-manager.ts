@@ -2,7 +2,7 @@ import sharp from "sharp";
 import { argentinaFeedDay, isInstagramFeed, regularFeedOccupant } from "../domain/content/instagram-daily-quota.js";
 import { isPreparationOnlyStory } from "./editorial-reserve.js";
 import { analyzeInstagramGrowth, instagramObservationPriority } from "./instagram-growth.js";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import path from "node:path";
 import { AiWriter, type GenerationKind } from "../infrastructure/integrations/ai.js";
 import { MetaPublisher } from "../infrastructure/integrations/meta.js";
@@ -1950,7 +1950,7 @@ export class ContentManager {
     idempotency?: { key: string; actorId: string },
   ): Promise<ContentItem> {
     const current = await this.required(id);
-    if (current.instagramRemoval?.status === "removed") {
+    if (current.instagramRemoval) {
       throw new Error("Esta publicación fue retirada; no se puede recompartir desde la misma nota");
     }
     if (current.requiresRealPhoto)
@@ -2132,24 +2132,103 @@ export class ContentManager {
       throw new Error("La nota no tiene una publicación de Instagram propia que se pueda retirar");
     }
     if (item.instagramRemoval?.status === "removed") return { status: "already_removed", note: item };
+    if (item.instagramRemoval?.status === "owner_reported") {
+      throw new Error("La retirada manual fue declarada por el titular; verificá el estado remoto antes de eliminar");
+    }
     if (item.containerId && item.containerId === item.remoteIds.instagram) {
       // For a published carousel, remoteIds.instagram is the album parent; containerId
       // is only the creation container and must never be substituted as a delete target.
     }
-    const result = await this.publisher.deleteInstagramMedia(item.remoteIds.instagram);
-    if (result.status === "unsupported_connection") return { status: result.status, note: item, reason: result.reason };
+    const attemptId = randomUUID();
+    const claimed = await this.store.claimInstagramRemoval(
+      id,
+      attemptId,
+      new Date(Date.now() - 10 * 60_000).toISOString(),
+    );
+    if (!claimed)
+      throw new Error("Ya hay una retirada en curso o la nota cambió; verificá el estado antes de reintentar");
+    try {
+      const result = await this.publisher.deleteInstagramMedia(item.remoteIds.instagram);
+      if (result.status === "unsupported_connection")
+        return { status: result.status, note: item, reason: result.reason };
+      const updated = await this.store.updateIfStatus(id, "published", {
+        instagramRemoval: {
+          status: "removed",
+          mediaId: item.remoteIds.instagram,
+          actorId,
+          reason,
+          reportedAt: item.instagramRemoval?.reportedAt ?? new Date().toISOString(),
+          removedAt: new Date().toISOString(),
+          remoteOutcome: result.status === "deleted" ? "deleted" : "already_absent",
+          ...(item.instagramRemoval?.verification ? { verification: item.instagramRemoval.verification } : {}),
+        },
+        instagramRemovalAttempt: null,
+      });
+      if (!updated) throw new Error("La nota cambió durante la retirada; volvé a verificar el estado en Meta");
+      return { status: "removed", note: updated };
+    } finally {
+      await this.store.releaseInstagramRemoval(id, attemptId);
+    }
+  }
+
+  async recordOwnerReportedInstagramRemoval(id: string, actorId: string, reason: string): Promise<ContentItem> {
+    const item = await this.required(id);
+    if (item.status !== "published" || !item.channels.includes("instagram") || !item.remoteIds.instagram) {
+      throw new Error("La nota no tiene una publicación de Instagram propia para registrar");
+    }
+    if (item.instagramRemoval) return item;
     const updated = await this.store.updateIfStatus(id, "published", {
       instagramRemoval: {
-        status: "removed",
+        status: "owner_reported",
         mediaId: item.remoteIds.instagram,
         actorId,
         reason,
-        removedAt: new Date().toISOString(),
-        remoteOutcome: result.status === "deleted" ? "deleted" : "already_absent",
+        reportedAt: new Date().toISOString(),
+        verification: { status: "unverified", checkedAt: new Date().toISOString() },
       },
     });
-    if (!updated) throw new Error("La nota cambió durante la retirada; volvé a verificar el estado en Meta");
-    return { status: "removed", note: updated };
+    if (!updated) throw new Error("La nota cambió durante el registro de la retirada manual");
+    return updated;
+  }
+
+  async verifyOwnerReportedInstagramRemoval(id: string): Promise<{
+    status: "verified_present" | "verified_absent" | "unverified";
+    note: ContentItem;
+    permalink?: string;
+    reason?: string;
+  }> {
+    const item = await this.required(id);
+    if (!item.instagramRemoval || item.instagramRemoval.status !== "owner_reported") {
+      throw new Error("No hay una retirada manual declarada que verificar");
+    }
+    const result = await this.publisher.verifyInstagramRemoval(item.instagramRemoval.mediaId);
+    const checkedAt = new Date().toISOString();
+    const status: "verified_present" | "verified_absent" | "unverified" =
+      result.status === "visible"
+        ? "verified_present"
+        : result.status === "confirmed_absent"
+          ? "verified_absent"
+          : "unverified";
+    const removal = {
+      ...item.instagramRemoval,
+      verification: {
+        status,
+        checkedAt,
+        ...(result.status === "visible" && result.permalink ? { permalink: result.permalink } : {}),
+        ...(result.status === "unsupported_connection" ? { reason: result.reason } : {}),
+      },
+      ...(result.status === "confirmed_absent"
+        ? { status: "removed" as const, removedAt: checkedAt, remoteOutcome: "already_absent" as const }
+        : {}),
+    };
+    const updated = await this.store.updateIfStatus(item.id, item.status, { instagramRemoval: removal });
+    if (!updated) throw new Error("La nota cambió durante la verificación remota");
+    return {
+      status,
+      note: updated,
+      ...(result.status === "visible" && result.permalink ? { permalink: result.permalink } : {}),
+      ...(result.status === "unsupported_connection" ? { reason: result.reason } : {}),
+    };
   }
 }
 

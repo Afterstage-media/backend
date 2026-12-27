@@ -15,6 +15,11 @@ export type InstagramDeleteResult =
   | { status: "unsupported_connection"; reason: string }
   | { status: "not_found"; mediaId: string };
 
+export type InstagramRemovalVerification =
+  | { status: "visible"; mediaId: string; permalink?: string }
+  | { status: "confirmed_absent"; mediaId: string }
+  | { status: "unsupported_connection"; reason: string };
+
 export class InstagramDeleteError extends Error {
   constructor(
     message: string,
@@ -75,7 +80,7 @@ const graphGetForDelete = async (mediaId: string, token: string): Promise<Record
   url.searchParams.set("access_token", token);
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   const result = (await response.json()) as Record<string, unknown>;
-  if (response.status === 404 || (result.error as { code?: number } | undefined)?.code === 100) return undefined;
+  if (response.status === 404) return undefined;
   if (!response.ok || result.error)
     throw new InstagramDeleteError("Meta no pudo verificar la publicación de Instagram");
   return result;
@@ -126,21 +131,27 @@ export class MetaPublisher {
   async deleteInstagramMedia(mediaId: string): Promise<InstagramDeleteResult> {
     if (!mediaId.trim()) throw new Error("La nota no tiene un ID remoto de Instagram");
     const connection = await this.instagramConnections?.getDefault();
-    if (!connection || connection.apiHost !== "facebook" || connection.accessTokenType !== "facebook_user") {
+    const deletionAuthorization = connection
+      ? await this.instagramConnections?.getDeletionAuthorization?.(connection.accountId)
+      : undefined;
+    if (!connection || !deletionAuthorization) {
       return {
         status: "unsupported_connection",
-        reason:
-          "La eliminación requiere Instagram API con Facebook Login y token de usuario de Facebook; la conexión actual usa otro tipo de token.",
+        reason: "Falta la autorización de eliminación consentida con Facebook Login para esta cuenta.",
       };
     }
     const requiredScopes = ["instagram_basic", "instagram_manage_contents"];
-    if (!requiredScopes.every((scope) => connection.scopes.includes(scope))) {
+    if (
+      deletionAuthorization.accountId !== connection.accountId ||
+      !requiredScopes.every((scope) => deletionAuthorization.scopes.includes(scope))
+    ) {
       return {
         status: "unsupported_connection",
-        reason: "La conexión actual no tiene los permisos de eliminación documentados por Meta.",
+        reason:
+          "La autorización no coincide con la cuenta conectada o no tiene los permisos de eliminación documentados por Meta.",
       };
     }
-    const current = await graphGetForDelete(mediaId, connection.accessToken);
+    const current = await graphGetForDelete(mediaId, deletionAuthorization.accessToken);
     if (!current) return { status: "not_found", mediaId };
     if (String(current.id ?? "") !== mediaId)
       throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
@@ -148,7 +159,7 @@ export class MetaPublisher {
       throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
     }
     const url = new URL(graphUrl(encodeURIComponent(mediaId), "facebook"));
-    url.searchParams.set("access_token", connection.accessToken);
+    url.searchParams.set("access_token", deletionAuthorization.accessToken);
     let response: Response;
     try {
       response = await fetch(url, { method: "DELETE", signal: AbortSignal.timeout(30_000) });
@@ -166,6 +177,34 @@ export class MetaPublisher {
       throw new InstagramDeleteError("Meta no confirmó la eliminación del medio solicitado", "uncertain");
     }
     return { status: "deleted", mediaId };
+  }
+
+  async verifyInstagramRemoval(mediaId: string): Promise<InstagramRemovalVerification> {
+    if (!mediaId.trim()) throw new Error("La nota no tiene un ID remoto de Instagram");
+    const connection = await this.instagramConnections?.getDefault();
+    const authorization = connection
+      ? await this.instagramConnections?.getDeletionAuthorization?.(connection.accountId)
+      : undefined;
+    if (!connection || !authorization) {
+      return {
+        status: "unsupported_connection",
+        reason: "Falta la autorización de eliminación consentida con Facebook Login para esta cuenta.",
+      };
+    }
+    if (authorization.accountId !== connection.accountId) {
+      return { status: "unsupported_connection", reason: "La autorización pertenece a otra cuenta profesional." };
+    }
+    const item = await graphGetForDelete(mediaId, authorization.accessToken);
+    if (!item) return { status: "confirmed_absent", mediaId };
+    if (String(item.id ?? "") !== mediaId)
+      throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
+    if (String(item.owner ?? "") !== connection.accountId)
+      throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
+    return {
+      status: "visible",
+      mediaId,
+      ...(typeof item.permalink === "string" ? { permalink: item.permalink } : {}),
+    };
   }
 
   async getInstagramMetrics(

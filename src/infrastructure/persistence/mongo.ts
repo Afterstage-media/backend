@@ -413,6 +413,7 @@ export class MongoContentStore implements ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -449,6 +450,7 @@ export class MongoContentStore implements ContentRepository {
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
+          | "instagramRemovalAttempt"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -459,6 +461,30 @@ export class MongoContentStore implements ContentRepository {
     });
     const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
     return result.matchedCount === 1 ? this.get(id) : undefined;
+  }
+
+  async claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean> {
+    const result = await this.collection.updateOne(
+      {
+        _id: id,
+        status: "published",
+        "instagramRemoval.status": { $nin: ["owner_reported", "removed"] },
+        $or: [
+          { instagramRemovalAttempt: { $exists: false } },
+          { instagramRemovalAttempt: null },
+          { "instagramRemovalAttempt.startedAt": { $lt: staleBefore } },
+        ],
+      },
+      { $set: { instagramRemovalAttempt: { attemptId, startedAt: timestamps() }, updatedAt: timestamps() } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async releaseInstagramRemoval(id: string, attemptId: string): Promise<void> {
+    await this.collection.updateOne(
+      { _id: id, "instagramRemovalAttempt.attemptId": attemptId },
+      { $set: { instagramRemovalAttempt: null, updatedAt: timestamps() } },
+    );
   }
 
   async recordInstagramMetrics(

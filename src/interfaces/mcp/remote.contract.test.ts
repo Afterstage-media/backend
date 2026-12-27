@@ -140,6 +140,8 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "estado_automatizacion_novedades",
         "eliminar_fuente_novedades",
         "eliminar_publicacion_instagram",
+        "registrar_retiro_manual_instagram",
+        "verificar_retiro_instagram",
         "guardar_fuente_novedades",
         "listar_fuentes_novedades",
         "listar_novedades_scrapeadas",
