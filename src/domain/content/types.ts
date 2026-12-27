@@ -176,6 +176,14 @@ export type ContentItem = ContentInput & {
   viewCount?: number;
   instagramMetrics?: InstagramMetrics | null;
   instagramMediaPublishedAt?: string | null;
+  instagramRemoval?: {
+    status: "removed";
+    mediaId: string;
+    actorId: string;
+    reason: string;
+    removedAt: string;
+    remoteOutcome: "deleted" | "already_absent";
+  } | null;
   instagramMetricObservations?: InstagramMetricObservation[];
   publicationEvents?: import("./publication-events.js").PublicationReadyEvent[];
 };

@@ -16,6 +16,7 @@ export const mcpScopes = [
   "platform:read",
   "platform:write",
   "instagram:publish",
+  "instagram:delete",
   "instagram:metrics",
   "bug_reports:read",
   "bug_reports:write",
@@ -42,6 +43,7 @@ export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
   "bug_reports:write": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
   "bug_reports:admin": ["admin"],
   "instagram:publish": ["admin", "editor", "social"],
+  "instagram:delete": [],
   "instagram:metrics": ["admin", "editor", "press", "auditor", "social"],
 };
 
@@ -87,6 +89,7 @@ export const toolScopes: Record<string, readonly McpScope[]> = {
   recompartir_nota_instagram: ["instagram:publish"],
   publicar_nota_instagram: ["instagram:publish"],
   programar_extra_editorial_instagram: ["instagram:publish"],
+  eliminar_publicacion_instagram: ["instagram:delete"],
   crear_carrusel_instagram: ["notes:write"],
   crear_grafica_tipografica_instagram: ["notes:write"],
   buscar_fotos_instagram: ["notes:read"],
@@ -233,6 +236,7 @@ export const canUseScope = (actor: Pick<Actor, "roles" | "permissions">, scope: 
     return hasAnyRole(actor, ["admin", "social"]) || actor.permissions.includes("instagram:metrics");
   if (scope === "instagram:publish")
     return hasAnyRole(actor, ["admin", "editor", "social"]) || actor.permissions.includes("instagram:publish");
+  if (scope === "instagram:delete") return actor.permissions.includes("instagram:delete");
   return hasAnyRole(actor, mcpScopeRoles[scope as McpScope]);
 };
 

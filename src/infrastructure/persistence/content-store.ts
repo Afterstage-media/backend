@@ -36,6 +36,8 @@ export interface ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -56,6 +58,8 @@ export interface ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -231,6 +235,7 @@ export class ContentStore implements ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -269,6 +274,7 @@ export class ContentStore implements ContentRepository {
           | "instagramPublicationState"
           | "instagramMetrics"
           | "instagramMediaPublishedAt"
+          | "instagramRemoval"
         >
       >,
   ): Promise<ContentItem | undefined> {

@@ -10,6 +10,20 @@ type MetaResult = {
 
 type GraphHost = "facebook" | "instagram";
 
+export type InstagramDeleteResult =
+  | { status: "deleted"; mediaId: string }
+  | { status: "unsupported_connection"; reason: string }
+  | { status: "not_found"; mediaId: string };
+
+export class InstagramDeleteError extends Error {
+  constructor(
+    message: string,
+    readonly outcome: "failed" | "uncertain" = "failed",
+  ) {
+    super(message);
+  }
+}
+
 const instagramCaption = (item: ContentItem): string => {
   if (item.instagramCopy.trim()) return item.instagramCopy;
   const completeNote = [item.title, item.summary, item.body].filter(Boolean).join("\n\n");
@@ -55,6 +69,18 @@ const graphGet = async (
   return result;
 };
 
+const graphGetForDelete = async (mediaId: string, token: string): Promise<Record<string, unknown> | undefined> => {
+  const url = new URL(graphUrl(encodeURIComponent(mediaId), "facebook"));
+  url.searchParams.set("fields", "id,owner,media_type,permalink");
+  url.searchParams.set("access_token", token);
+  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const result = (await response.json()) as Record<string, unknown>;
+  if (response.status === 404 || (result.error as { code?: number } | undefined)?.code === 100) return undefined;
+  if (!response.ok || result.error)
+    throw new InstagramDeleteError("Meta no pudo verificar la publicación de Instagram");
+  return result;
+};
+
 const requireEnv = (name: string): string => {
   const value = process.env[name];
   if (!value) throw new Error(`${name} no está configurada`);
@@ -95,6 +121,51 @@ export class MetaPublisher {
     const followers = result.followers_count;
     if (typeof followers !== "number" || !Number.isSafeInteger(followers) || followers < 0) return null;
     return { accountId, followers, fetchedAt: new Date().toISOString() };
+  }
+
+  async deleteInstagramMedia(mediaId: string): Promise<InstagramDeleteResult> {
+    if (!mediaId.trim()) throw new Error("La nota no tiene un ID remoto de Instagram");
+    const connection = await this.instagramConnections?.getDefault();
+    if (!connection || connection.apiHost !== "facebook" || connection.accessTokenType !== "facebook_user") {
+      return {
+        status: "unsupported_connection",
+        reason:
+          "La eliminación requiere Instagram API con Facebook Login y token de usuario de Facebook; la conexión actual usa otro tipo de token.",
+      };
+    }
+    const requiredScopes = ["instagram_basic", "instagram_manage_contents"];
+    if (!requiredScopes.every((scope) => connection.scopes.includes(scope))) {
+      return {
+        status: "unsupported_connection",
+        reason: "La conexión actual no tiene los permisos de eliminación documentados por Meta.",
+      };
+    }
+    const current = await graphGetForDelete(mediaId, connection.accessToken);
+    if (!current) return { status: "not_found", mediaId };
+    if (String(current.id ?? "") !== mediaId)
+      throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
+    if (String(current.owner ?? "") !== connection.accountId) {
+      throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
+    }
+    const url = new URL(graphUrl(encodeURIComponent(mediaId), "facebook"));
+    url.searchParams.set("access_token", connection.accessToken);
+    let response: Response;
+    try {
+      response = await fetch(url, { method: "DELETE", signal: AbortSignal.timeout(30_000) });
+    } catch {
+      throw new InstagramDeleteError(
+        "El resultado de eliminación en Meta es incierto; no se actualizó el estado local",
+        "uncertain",
+      );
+    }
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok || result.error) {
+      throw new InstagramDeleteError("Meta rechazó la eliminación de la publicación de Instagram");
+    }
+    if (result.success !== true || String(result.deleted_id ?? "") !== mediaId) {
+      throw new InstagramDeleteError("Meta no confirmó la eliminación del medio solicitado", "uncertain");
+    }
+    return { status: "deleted", mediaId };
   }
 
   async getInstagramMetrics(

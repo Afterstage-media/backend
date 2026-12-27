@@ -393,7 +393,7 @@ const parsePublicLimit = (value: unknown, fallback = 50, maximum = 100): number 
 };
 
 const managedRoles = ["admin", "editor", "press", "directory", "community", "auditor", "social"] as const;
-const managedPermissions = ["instagram:read", "instagram:metrics", "instagram:publish"] as const;
+const managedPermissions = ["instagram:read", "instagram:metrics", "instagram:publish", "instagram:delete"] as const;
 const managedUserResponse = (user: ManagedUser) => ({
   id: user.id,
   username: user.username ?? "",

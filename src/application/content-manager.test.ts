@@ -33,6 +33,48 @@ test("la simulación no altera el estado editorial", async (context) => {
   assert.equal((await manager.required(created.id)).publishedAt, null);
 });
 
+test("retira una sola publicación remota, conserva métricas e historial y no repite la acción", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-instagram-removal-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let deleteCalls = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      deleteInstagramMedia: async (mediaId: string) => {
+        deleteCalls += 1;
+        return { status: "deleted", mediaId };
+      },
+    } as any,
+  );
+  const item = await manager.create({ title: "Nota publicada", channels: ["instagram"], type: "carousel" });
+  await manager.store.update(item.id, {
+    status: "published",
+    publishedAt: "2026-12-27T14:00:00.000Z",
+    remoteIds: { instagram: "parent-media" },
+    publishedMediaId: "parent-media",
+    instagramMetrics: {
+      likes: 10,
+      comments: 1,
+      saves: 2,
+      shares: 0,
+      reach: 30,
+      impressions: 0,
+      plays: 0,
+      totalInteractions: 11,
+      fetchedAt: "2026-12-27T14:10:00.000Z",
+    },
+  });
+  const first = await manager.removeInstagramPublication(item.id, "actor-1", "Retirada solicitada por el editor");
+  const second = await manager.removeInstagramPublication(item.id, "actor-1", "Reintento idempotente");
+  assert.equal(first.status, "removed");
+  assert.equal(second.status, "already_removed");
+  assert.equal(deleteCalls, 1);
+  assert.equal(first.note.remoteIds.instagram, "parent-media");
+  assert.equal(first.note.instagramMetrics?.likes, 10);
+  assert.equal(first.note.instagramRemoval?.remoteOutcome, "deleted");
+});
+
 test("permite programar/publicar fotos sin bloquear por revisión de derechos", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-photo-rights-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
