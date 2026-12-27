@@ -148,6 +148,34 @@ test("rechaza error remoto sin convertirlo en eliminación confirmada", async ()
   }
 });
 
+test("rechaza media de otra cuenta profesional antes de llamar DELETE", async () => {
+  const previous = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (_input, init) => {
+    calls.push(init?.method ?? "GET");
+    return new Response(JSON.stringify({ id: "parent-1", owner: "another-account", media_type: "CAROUSEL_ALBUM" }));
+  }) as typeof fetch;
+  const publisher = new MetaPublisher(undefined, {
+    getDefault: async () => ({ accountId: "account-1" }),
+    getDeletionAuthorization: async () => ({
+      accountId: "account-1",
+      username: "afterstageok",
+      facebookUserId: "owner-1",
+      accessToken: "fixture-token",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      authorizedByUserId: "owner-1",
+      authorizedAt: "2026-12-27T15:00:00.000Z",
+    }),
+  } as any);
+  try {
+    await assert.rejects(() => publisher.deleteInstagramMedia("parent-1"), /no pertenece a la cuenta/);
+    assert.deepEqual(calls, ["GET"]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
 test("un error Graph de objeto no disponible no se interpreta como ausencia confirmada", async () => {
   const previous = globalThis.fetch;
   globalThis.fetch = (async () =>
