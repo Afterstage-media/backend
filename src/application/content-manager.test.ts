@@ -40,7 +40,12 @@ test("retira una sola publicación remota, conserva métricas e historial y no r
   const manager = new ContentManager(
     new ContentStore(directory),
     {} as AiWriter,
-    { deleteInstagramMedia: async (mediaId: string) => { deleteCalls += 1; return { status: "deleted", mediaId }; } } as any,
+    {
+      deleteInstagramMedia: async (mediaId: string) => {
+        deleteCalls += 1;
+        return { status: "deleted", mediaId };
+      },
+    } as any,
   );
   const item = await manager.create({ title: "Nota publicada", channels: ["instagram"], type: "carousel" });
   await manager.store.update(item.id, {
@@ -48,7 +53,17 @@ test("retira una sola publicación remota, conserva métricas e historial y no r
     publishedAt: "2026-12-27T14:00:00.000Z",
     remoteIds: { instagram: "parent-media" },
     publishedMediaId: "parent-media",
-    instagramMetrics: { likes: 10, comments: 1, saves: 2, shares: 0, reach: 30, impressions: 0, plays: 0, totalInteractions: 11, fetchedAt: "2026-12-27T14:10:00.000Z" },
+    instagramMetrics: {
+      likes: 10,
+      comments: 1,
+      saves: 2,
+      shares: 0,
+      reach: 30,
+      impressions: 0,
+      plays: 0,
+      totalInteractions: 11,
+      fetchedAt: "2026-12-27T14:10:00.000Z",
+    },
   });
   const first = await manager.removeInstagramPublication(item.id, "actor-1", "Retirada solicitada por el editor");
   const second = await manager.removeInstagramPublication(item.id, "actor-1", "Reintento idempotente");

@@ -76,7 +76,14 @@ test("elimina solo el media parent con conexión Facebook Login y confirma delet
 
 test("rechaza conexión Instagram Login sin intentar borrar", async () => {
   const publisher = new MetaPublisher(undefined, {
-    getDefault: async () => ({ accountId: "a", username: "x", accessToken: "secret", expiresAt: null, scopes: ["instagram_business_basic"], apiHost: "instagram" }),
+    getDefault: async () => ({
+      accountId: "a",
+      username: "x",
+      accessToken: "secret",
+      expiresAt: null,
+      scopes: ["instagram_business_basic"],
+      apiHost: "instagram",
+    }),
   } as any);
   assert.deepEqual(await publisher.deleteInstagramMedia("parent-1"), {
     status: "unsupported_connection",
@@ -88,7 +95,14 @@ test("rechaza error remoto sin convertirlo en eliminación confirmada", async ()
   const previous = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ id: "parent-1", owner: "account-1" }))) as typeof fetch;
   const publisher = new MetaPublisher(undefined, {
-    getDefault: async () => ({ accountId: "account-1", username: "x", accessToken: "secret", expiresAt: null, scopes: ["instagram_basic", "instagram_manage_contents"], apiHost: "facebook" }),
+    getDefault: async () => ({
+      accountId: "account-1",
+      username: "x",
+      accessToken: "secret",
+      expiresAt: null,
+      scopes: ["instagram_basic", "instagram_manage_contents"],
+      apiHost: "facebook",
+    }),
   } as any);
   try {
     await assert.rejects(() => publisher.deleteInstagramMedia("parent-1"), InstagramDeleteError);

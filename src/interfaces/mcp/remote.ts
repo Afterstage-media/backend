@@ -2417,7 +2417,11 @@ export const createRemoteMcpServer = (
         id: z.string().trim().min(1).max(180),
         reason: z.string().trim().min(5).max(500),
       },
-      outputSchema: z.object({ status: z.enum(["removed", "already_removed", "unsupported_connection"]), note: noteOutputSchema, reason: z.string().optional() }),
+      outputSchema: z.object({
+        status: z.enum(["removed", "already_removed", "unsupported_connection"]),
+        note: noteOutputSchema,
+        reason: z.string().optional(),
+      }),
       annotations: { destructiveHint: true, idempotentHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
     },
@@ -2431,7 +2435,11 @@ export const createRemoteMcpServer = (
         status: result.status,
         mediaId: result.note.remoteIds.instagram,
       });
-      return textResult({ status: result.status, note: publicNote(result.note), ...(result.reason ? { reason: result.reason } : {}) });
+      return textResult({
+        status: result.status,
+        note: publicNote(result.note),
+        ...(result.reason ? { reason: result.reason } : {}),
+      });
     },
   );
 

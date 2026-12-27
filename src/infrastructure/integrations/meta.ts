@@ -16,7 +16,10 @@ export type InstagramDeleteResult =
   | { status: "not_found"; mediaId: string };
 
 export class InstagramDeleteError extends Error {
-  constructor(message: string, readonly outcome: "failed" | "uncertain" = "failed") {
+  constructor(
+    message: string,
+    readonly outcome: "failed" | "uncertain" = "failed",
+  ) {
     super(message);
   }
 }
@@ -73,7 +76,8 @@ const graphGetForDelete = async (mediaId: string, token: string): Promise<Record
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   const result = (await response.json()) as Record<string, unknown>;
   if (response.status === 404 || (result.error as { code?: number } | undefined)?.code === 100) return undefined;
-  if (!response.ok || result.error) throw new InstagramDeleteError("Meta no pudo verificar la publicación de Instagram");
+  if (!response.ok || result.error)
+    throw new InstagramDeleteError("Meta no pudo verificar la publicación de Instagram");
   return result;
 };
 
@@ -137,7 +141,8 @@ export class MetaPublisher {
     }
     const current = await graphGetForDelete(mediaId, connection.accessToken);
     if (!current) return { status: "not_found", mediaId };
-    if (String(current.id ?? "") !== mediaId) throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
+    if (String(current.id ?? "") !== mediaId)
+      throw new InstagramDeleteError("Meta devolvió un medio distinto al solicitado");
     if (String(current.owner ?? "") !== connection.accountId) {
       throw new InstagramDeleteError("La publicación no pertenece a la cuenta de Instagram conectada");
     }
@@ -147,7 +152,10 @@ export class MetaPublisher {
     try {
       response = await fetch(url, { method: "DELETE", signal: AbortSignal.timeout(30_000) });
     } catch {
-      throw new InstagramDeleteError("El resultado de eliminación en Meta es incierto; no se actualizó el estado local", "uncertain");
+      throw new InstagramDeleteError(
+        "El resultado de eliminación en Meta es incierto; no se actualizó el estado local",
+        "uncertain",
+      );
     }
     const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok || result.error) {
