@@ -140,7 +140,7 @@ export class MetaPublisher {
         reason: "Falta la autorización de eliminación consentida con Facebook Login para esta cuenta.",
       };
     }
-    const requiredScopes = ["instagram_basic", "instagram_manage_contents"];
+    const requiredScopes = ["instagram_basic", "instagram_manage_contents", "pages_show_list", "pages_read_engagement"];
     if (
       deletionAuthorization.accountId !== connection.accountId ||
       !requiredScopes.every((scope) => deletionAuthorization.scopes.includes(scope))
@@ -191,8 +191,16 @@ export class MetaPublisher {
         reason: "Falta la autorización de eliminación consentida con Facebook Login para esta cuenta.",
       };
     }
-    if (authorization.accountId !== connection.accountId) {
-      return { status: "unsupported_connection", reason: "La autorización pertenece a otra cuenta profesional." };
+    if (
+      authorization.accountId !== connection.accountId ||
+      !["instagram_basic", "instagram_manage_contents", "pages_show_list", "pages_read_engagement"].every((scope) =>
+        authorization.scopes.includes(scope),
+      )
+    ) {
+      return {
+        status: "unsupported_connection",
+        reason: "La autorización no coincide con la cuenta conectada o le faltan permisos de Page/lectura requeridos.",
+      };
     }
     const item = await graphGetForDelete(mediaId, authorization.accessToken);
     if (!item) return { status: "confirmed_absent", mediaId };

@@ -37,7 +37,12 @@ test("el consentimiento de retiros es separado y queda ligado a la cuenta espera
     const regular = new URL(facebookInstagramAuthorizationUrl("owner-1"));
     const deletion = new URL(facebookInstagramDeletionAuthorizationUrl("owner-1", "ig-account-1"));
     assert.ok(!regular.searchParams.get("scope")?.includes("instagram_manage_contents"));
-    assert.ok(deletion.searchParams.get("scope")?.includes("instagram_manage_contents"));
+    assert.deepEqual(deletion.searchParams.get("scope")?.split(",").sort(), [
+      "instagram_basic",
+      "instagram_manage_contents",
+      "pages_read_engagement",
+      "pages_show_list",
+    ]);
     const state = readInstagramOAuthState(deletion.searchParams.get("state")!);
     assert.equal(state.provider, "facebook-delete");
     assert.equal(state.actorId, "owner-1");
