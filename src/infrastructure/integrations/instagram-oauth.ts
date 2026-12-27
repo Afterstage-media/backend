@@ -89,7 +89,14 @@ const facebookScopes = [
   "business_management",
 ];
 
-const facebookDeletionScopes = [...facebookScopes, "instagram_manage_contents"];
+// Keep this consent separate and minimal. The two Instagram permissions authorize
+// deletion; Page discovery and media ownership preflight require the Page read scopes.
+const facebookDeletionScopes = [
+  "instagram_basic",
+  "instagram_manage_contents",
+  "pages_show_list",
+  "pages_read_engagement",
+];
 
 export const facebookInstagramAuthorizationUrl = (actorId: string): string => {
   const url = new URL(`https://www.facebook.com/${process.env.META_API_VERSION ?? "v24.0"}/dialog/oauth`);
@@ -340,7 +347,7 @@ export const exchangeFacebookInstagramDeletionCode = async (code: string, expect
   const grantedScopes = permissionRows
     .filter((entry) => entry.status === "granted")
     .map((entry) => entry.permission ?? "");
-  const missing = ["instagram_basic", "instagram_manage_contents", "pages_show_list"].filter(
+  const missing = ["instagram_basic", "instagram_manage_contents", "pages_show_list", "pages_read_engagement"].filter(
     (scope) => !grantedScopes.includes(scope),
   );
   if (missing.length) throw new Error(`Meta no otorgó los permisos requeridos: ${missing.join(", ")}`);
