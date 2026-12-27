@@ -2412,7 +2412,7 @@ export const createRemoteMcpServer = (
     {
       title: "Eliminar publicación de Instagram",
       description:
-        "Elimina el medio parent de Instagram asociado a una nota publicada. Requiere permiso instagram:delete asignado al usuario. Conserva la nota, métricas e historial y solo registra la retirada tras confirmación de Meta o ausencia confirmada.",
+        "Elimina el medio parent de Instagram asociado a una nota publicada. Requiere el acceso instagram:delete autorizado por el rol admin actual o asignado explícitamente al usuario. Conserva la nota, métricas e historial y solo registra la retirada tras confirmación de Meta o ausencia confirmada.",
       inputSchema: {
         id: z.string().trim().min(1).max(180),
         reason: z.string().trim().min(5).max(500),
@@ -2427,7 +2427,8 @@ export const createRemoteMcpServer = (
     },
     async ({ id, reason }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
-      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      if (!actor.roles.includes("admin") && !actor.permissions.includes("instagram:delete"))
+        throw new Error("Se requiere el acceso instagram:delete");
       const result = await manager.removeInstagramPublication(id, actor.userId, reason);
       log("info", "instagram_publication_removal", {
         contentId: id,
@@ -2456,7 +2457,8 @@ export const createRemoteMcpServer = (
     },
     async ({ id, reason }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
-      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      if (!actor.roles.includes("admin") && !actor.permissions.includes("instagram:delete"))
+        throw new Error("Se requiere el acceso instagram:delete");
       const note = await manager.recordOwnerReportedInstagramRemoval(id, actor.userId, reason);
       log("info", "instagram_manual_removal_reported", {
         contentId: id,
@@ -2485,7 +2487,8 @@ export const createRemoteMcpServer = (
     },
     async ({ id }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
-      if (!actor.permissions.includes("instagram:delete")) throw new Error("Se requiere el permiso instagram:delete");
+      if (!actor.roles.includes("admin") && !actor.permissions.includes("instagram:delete"))
+        throw new Error("Se requiere el acceso instagram:delete");
       const result = await manager.verifyOwnerReportedInstagramRemoval(id);
       log("info", "instagram_removal_verification", {
         contentId: id,
