@@ -334,7 +334,7 @@ export class MediaAssetService {
     if (!this.configured) throw new MediaStorageUnavailableError();
     const asset = await this.store.getOwned(assetId, ownerId);
     if (!asset || !asset.uploadId || !asset.requestedContentId) throw new MediaAssetNotFoundError(assetId);
-    if (asset.status !== "pending") throw new MediaAssetConflictError(`multipart_${asset.status}`);
+    if (asset.status !== "pending" && asset.status !== "quarantined") throw new MediaAssetConflictError(`multipart_${asset.status}`);
     const session = await this.gateway.renewMultipart({ assetId, ownerId, contentId: asset.requestedContentId, uploadId: asset.uploadId });
     const listed = await this.gateway.listMultipart(session.grant);
     return { ...session, status: listed.status, parts: listed.parts };
