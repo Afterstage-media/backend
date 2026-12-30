@@ -57,6 +57,7 @@ import {
   hasPermission,
   securityHeaders,
   type ManagedUser,
+  type Actor,
   type Permission,
   type Role,
   type UserDirectory,
@@ -70,8 +71,18 @@ import { MonetizationManager, PromotionIdempotencyConflictError } from "../../ap
 import { monetizationStatuses } from "../../domain/monetization/types.js";
 import { mountRemoteMcp } from "../mcp/remote.js";
 import type { McpOAuthStore } from "../mcp/oauth.js";
-import { MEDIA_CONTENT_TYPES, MediaAssetService } from "../../infrastructure/integrations/media-storage.js";
-import { MediaQuotaExceededError } from "../../infrastructure/persistence/mongo-media-assets.js";
+import {
+  MEDIA_CONTENT_TYPES,
+  MEDIA_MULTIPART_CONTENT_TYPES,
+  MediaAssetService,
+  MediaMalwareDetectedError,
+  MediaScannerUnavailableError,
+} from "../../infrastructure/integrations/media-storage.js";
+import {
+  MediaAssetConflictError,
+  MediaAssetNotFoundError,
+  MediaQuotaExceededError,
+} from "../../infrastructure/persistence/mongo-media-assets.js";
 import { MemorySocialTemplateStore } from "../../infrastructure/persistence/social-templates.js";
 import { MemorySocialSeriesStore } from "../../infrastructure/persistence/social-series.js";
 import { SocialTemplateRenderer } from "../../infrastructure/integrations/social-template-renderer.js";
@@ -600,6 +611,7 @@ export const createApp = async (
         platform,
         aiNews,
         bugReports,
+        media,
       );
   }
   app.use(
@@ -2708,10 +2720,141 @@ export const createApp = async (
       .parse(request.body);
     await manager.required(input.contentId);
     try {
-      response.status(201).json({ grants: await media.createUploadGrants(input.contentId, input.files) });
+      const actor = (request as typeof request & { actor?: Actor }).actor;
+      if (!actor) {
+        response.status(401).json({ error: "No autorizado" });
+        return;
+      }
+      response.status(201).json({ grants: await media.createUploadGrants(input.contentId, input.files, actor.id) });
     } catch (error) {
       if (error instanceof MediaQuotaExceededError) {
         response.status(507).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
+  });
+  app.post("/api/assets/multipart", requireRole("admin", "editor"), async (request, response) => {
+    if (!media?.multipartConfigured) {
+      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      return;
+    }
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    const input = z
+      .object({
+        contentId: z.string().uuid(),
+        contentType: z.enum(MEDIA_MULTIPART_CONTENT_TYPES),
+        size: z
+          .number()
+          .int()
+          .positive()
+          .max(Number(process.env.MEDIA_MAX_MULTIPART_OBJECT_BYTES ?? 200 * 1024 * 1024)),
+      })
+      .parse(request.body);
+    const key = idempotencyKeySchema.safeParse(request.header("Idempotency-Key"));
+    if (!key.success) {
+      response.status(400).json({ error: "Idempotency-Key inválido" });
+      return;
+    }
+    await manager.required(input.contentId);
+    try {
+      const session = await media.createMultipartSession(actor.id, input.contentId, {
+        ...input,
+        idempotencyKey: key.data,
+      });
+      response.status(session.reused ? 200 : 201).json(session);
+    } catch (error) {
+      if (error instanceof MediaQuotaExceededError) {
+        response.status(507).json({ error: error.message });
+        return;
+      }
+      if (error instanceof MediaAssetConflictError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
+  });
+  app.post("/api/assets/:id/multipart/resume", requireRole("admin", "editor"), async (request, response) => {
+    if (!media?.multipartConfigured) {
+      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      return;
+    }
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    try {
+      response.json(await media.resumeMultipartSession(String(request.params.id), actor.id));
+    } catch (error) {
+      if (error instanceof MediaAssetConflictError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      if (error instanceof MediaAssetNotFoundError) {
+        response.status(404).json({ error: "Asset no encontrado" });
+        return;
+      }
+      throw error;
+    }
+  });
+  app.post("/api/assets/:id/multipart/complete", requireRole("admin", "editor"), async (request, response) => {
+    if (!media?.multipartConfigured) {
+      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      return;
+    }
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    try {
+      response.json(await media.completeMultipartUpload(String(request.params.id), actor.id));
+    } catch (error) {
+      if (error instanceof MediaScannerUnavailableError) {
+        response.status(503).json({ error: "media_scan_unavailable", status: "quarantined" });
+        return;
+      }
+      if (error instanceof MediaMalwareDetectedError) {
+        response.status(422).json({ error: "media_rejected", status: "rejected" });
+        return;
+      }
+      if (error instanceof MediaAssetConflictError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      if (error instanceof MediaAssetNotFoundError) {
+        response.status(404).json({ error: "Asset no encontrado" });
+        return;
+      }
+      throw error;
+    }
+  });
+  app.delete("/api/assets/:id/multipart", requireRole("admin", "editor"), async (request, response) => {
+    if (!media?.multipartConfigured) {
+      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      return;
+    }
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    try {
+      await media.abortMultipartUpload(String(request.params.id), actor.id);
+      response.status(204).end();
+    } catch (error) {
+      if (error instanceof MediaAssetConflictError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      if (error instanceof MediaAssetNotFoundError) {
+        response.status(404).json({ error: "Asset no encontrado" });
         return;
       }
       throw error;
@@ -2722,14 +2865,24 @@ export const createApp = async (
       response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
       return;
     }
-    response.json(await media.completeUpload(String(request.params.id)));
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    response.json(await media.completeUpload(String(request.params.id), actor.id));
   });
   app.delete("/api/assets/:id", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.configured) {
       response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
       return;
     }
-    await media.removeAsset(String(request.params.id));
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    await media.removeAsset(String(request.params.id), actor.id);
     response.status(204).end();
   });
   app.post("/api/assets/maintenance", requireRole("admin"), async (_request, response) => {

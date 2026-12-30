@@ -328,7 +328,7 @@ const timer = setInterval(
 );
 timer.unref();
 
-const mediaMaintenanceInterval = Number(process.env.MEDIA_MAINTENANCE_INTERVAL_MS ?? 7 * 24 * 60 * 60 * 1000);
+const mediaMaintenanceInterval = Number(process.env.MEDIA_MAINTENANCE_INTERVAL_MS ?? 24 * 60 * 60 * 1000);
 const mediaTimer = setInterval(
   () =>
     void schedulerRun(async () => {
