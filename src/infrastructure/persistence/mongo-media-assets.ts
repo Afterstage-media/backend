@@ -1,7 +1,7 @@
 import { type Collection, type Db } from "mongodb";
 
 export type MediaAssetStatus =
-  "reserving" | "pending" | "uploaded" | "linked" | "delete_pending" | "orphaned" | "missing" | "deleted";
+  "reserving" | "pending" | "scanning" | "quarantined" | "uploaded" | "linked" | "delete_pending" | "orphaned" | "missing" | "rejected" | "deleted";
 
 export type MediaObjectMetadata = {
   key: string;
@@ -29,6 +29,11 @@ export type MediaAssetRecord = {
   linkedAt: string | null;
   deletedAt: string | null;
   lastError: string | null;
+  ownerId?: string | null;
+  idempotencyKey?: string | null;
+  uploadId?: string | null;
+  scanStatus?: "pending" | "clean" | "infected" | "unavailable" | null;
+  scanUpdatedAt?: string | null;
 };
 
 export type MediaReservation = MediaAssetRecord & {
@@ -58,6 +63,13 @@ export class MediaAssetNotFoundError extends Error {
   }
 }
 
+export class MediaAssetConflictError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "MediaAssetConflictError";
+  }
+}
+
 const monthKey = (date = new Date()): string => {
   const month = String(date.getUTCMonth() + 1).padStart(2, "0");
   return `${date.getUTCFullYear()}-${month}`;
@@ -69,6 +81,7 @@ const envNumber = (name: string, fallback: number): number => {
 const maxTotalBytes = () => envNumber("MEDIA_MAX_TOTAL_BYTES", 25 * 1024 * 1024 * 1024);
 const maxMonthlyBytes = () => envNumber("MEDIA_MAX_MONTHLY_UPLOAD_BYTES", 2 * 1024 * 1024 * 1024);
 const orphanGraceMs = () => envNumber("MEDIA_ORPHAN_GRACE_MS", 48 * 60 * 60 * 1000);
+const quarantineTtlMs = () => envNumber("MEDIA_QUARANTINE_TTL_MS", 7 * 24 * 60 * 60 * 1000);
 
 export class MongoMediaAssetStore {
   private readonly assets: Collection<MediaAssetRecord>;
@@ -86,6 +99,10 @@ export class MongoMediaAssetStore {
       this.assets.createIndex({ status: 1, deleteAfter: 1 }),
       this.assets.createIndex({ contentId: 1, status: 1 }),
       this.assets.createIndex({ requestedContentId: 1, status: 1 }),
+      this.assets.createIndex(
+        { ownerId: 1, idempotencyKey: 1 },
+        { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } },
+      ),
     ]);
   }
 
@@ -95,6 +112,8 @@ export class MongoMediaAssetStore {
     key: string;
     contentType: string;
     sizeBytes: number;
+    ownerId?: string;
+    idempotencyKey?: string;
     now?: Date;
   }): Promise<MediaReservation> {
     const now = input.now ?? new Date();
@@ -123,6 +142,11 @@ export class MongoMediaAssetStore {
       linkedAt: null,
       deletedAt: null,
       lastError: null,
+      ownerId: input.ownerId ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      uploadId: null,
+      scanStatus: null,
+      scanUpdatedAt: null,
     };
     await this.assets.insertOne(record);
     let quota: MediaQuotaRecord | undefined;
@@ -149,6 +173,126 @@ export class MongoMediaAssetStore {
       await this.assets.deleteOne({ _id: input.id }).catch(() => undefined);
       throw error;
     }
+  }
+
+  async reserveMultipartUpload(input: {
+    id: string;
+    requestedContentId: string;
+    ownerId: string;
+    idempotencyKey: string;
+    key: string;
+    contentType: string;
+    sizeBytes: number;
+    now?: Date;
+  }): Promise<{ reservation: MediaReservation; reused: boolean }> {
+    const existing = await this.assets.findOne({ ownerId: input.ownerId, idempotencyKey: input.idempotencyKey });
+    if (existing) {
+      if (existing.requestedContentId !== input.requestedContentId || existing.contentType !== input.contentType || existing.sizeBytes !== input.sizeBytes) {
+        throw new MediaAssetConflictError("idempotency_key_reused_with_different_upload");
+      }
+      if (existing.status === "deleted" || existing.status === "rejected") throw new MediaAssetConflictError("upload_session_closed");
+      if (existing.status === "reserving") throw new MediaAssetConflictError("upload_reservation_in_progress");
+      const quota = await this.quota.findOne({ _id: "global" });
+      return {
+        reservation: { ...existing, totalBytesAfterReservation: quota?.totalReservedBytes ?? input.sizeBytes,
+          monthlyBytesAfterReservation: quota?.monthlyReservedBytes ?? input.sizeBytes },
+        reused: true,
+      };
+    }
+    try {
+      return {
+        reservation: await this.reserveUpload({ ...input }),
+        reused: false,
+      };
+    } catch (error) {
+      if ((error as { code?: number })?.code !== 11000) throw error;
+      const raced = await this.assets.findOne({ ownerId: input.ownerId, idempotencyKey: input.idempotencyKey });
+      if (!raced) throw error;
+      if (raced.requestedContentId !== input.requestedContentId || raced.contentType !== input.contentType || raced.sizeBytes !== input.sizeBytes) {
+        throw new MediaAssetConflictError("idempotency_key_reused_with_different_upload");
+      }
+      if (raced.status === "reserving") throw new MediaAssetConflictError("upload_reservation_in_progress");
+      const quota = await this.quota.findOne({ _id: "global" });
+      return { reservation: { ...raced, totalBytesAfterReservation: quota?.totalReservedBytes ?? input.sizeBytes,
+        monthlyBytesAfterReservation: quota?.monthlyReservedBytes ?? input.sizeBytes }, reused: true };
+    }
+  }
+
+  async setMultipartUploadId(id: string, ownerId: string, uploadId: string, now = new Date()): Promise<MediaAssetRecord> {
+    const result = await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: { $in: ["pending", "quarantined"] } },
+      { $set: { uploadId, updatedAt: now.toISOString() } },
+      { returnDocument: "after" },
+    );
+    if (!result) throw new MediaAssetNotFoundError(id);
+    return result;
+  }
+
+  async getOwned(id: string, ownerId: string): Promise<MediaAssetRecord | undefined> {
+    return (await this.assets.findOne({ _id: id, ownerId })) ?? undefined;
+  }
+
+  async markQuarantined(id: string, ownerId: string, now = new Date()): Promise<MediaAssetRecord> {
+    const timestamp = now.toISOString();
+    const result = await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: { $in: ["pending", "quarantined", "scanning"] } },
+      { $set: { status: "quarantined", scanStatus: "pending", scanUpdatedAt: timestamp,
+        deleteAfter: new Date(now.getTime() + quarantineTtlMs()).toISOString(), updatedAt: timestamp } },
+      { returnDocument: "after" },
+    );
+    if (!result) throw new MediaAssetNotFoundError(id);
+    return result;
+  }
+
+  async claimScan(id: string, ownerId: string, now = new Date()): Promise<MediaAssetRecord | undefined> {
+    return (await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: "quarantined" },
+      { $set: { status: "scanning", scanUpdatedAt: now.toISOString(), updatedAt: now.toISOString() } },
+      { returnDocument: "after" },
+    )) ?? undefined;
+  }
+
+  async finishCleanScan(id: string, ownerId: string, publicKey: string, now = new Date()): Promise<MediaAssetRecord> {
+    const timestamp = now.toISOString();
+    const result = await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: "scanning" },
+      { $set: { key: publicKey, status: "uploaded", scanStatus: "clean", scanUpdatedAt: timestamp,
+        uploadedAt: timestamp, deleteAfter: null, updatedAt: timestamp, lastError: null } },
+      { returnDocument: "after" },
+    );
+    if (!result) throw new MediaAssetNotFoundError(id);
+    return result;
+  }
+
+  async markPromotedClean(id: string, ownerId: string, publicKey: string, now = new Date()): Promise<MediaAssetRecord> {
+    const timestamp = now.toISOString();
+    const result = await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: { $in: ["pending", "quarantined", "scanning"] } },
+      { $set: { key: publicKey, status: "uploaded", scanStatus: "clean", scanUpdatedAt: timestamp,
+        uploadedAt: timestamp, deleteAfter: null, updatedAt: timestamp, lastError: null } },
+      { returnDocument: "after" },
+    );
+    if (!result) throw new MediaAssetNotFoundError(id);
+    return result;
+  }
+
+  async finishRejectedScan(id: string, ownerId: string, reason: string, now = new Date()): Promise<void> {
+    const timestamp = now.toISOString();
+    const transitioned = await this.assets.findOneAndUpdate(
+      { _id: id, ownerId, status: "scanning" },
+      { $set: { status: "rejected", scanStatus: "infected", scanUpdatedAt: timestamp, deletedAt: timestamp,
+        updatedAt: timestamp, lastError: reason.slice(0, 1000) } },
+      { returnDocument: "before" },
+    );
+    if (transitioned) await this.releaseQuota(transitioned, now);
+  }
+
+  async failScan(id: string, ownerId: string, message: string, now = new Date()): Promise<void> {
+    await this.assets.updateOne(
+      { _id: id, ownerId, status: "scanning" },
+      { $set: { status: "quarantined", scanStatus: "unavailable", scanUpdatedAt: now.toISOString(),
+        lastError: message.slice(0, 1000), updatedAt: now.toISOString() } },
+    );
   }
 
   private async incrementQuota(currentMonth: string, sizeBytes: number, now: Date): Promise<MediaQuotaRecord> {
@@ -270,7 +414,7 @@ export class MongoMediaAssetStore {
       { $set: { status: "deleted", deletedAt: now.toISOString(), updatedAt: now.toISOString(), lastError: null } },
       { returnDocument: "before" },
     );
-    if (transitioned && transitioned.status !== "orphaned") await this.releaseQuota(transitioned, now);
+    if (transitioned && transitioned.status !== "orphaned" && transitioned.status !== "rejected") await this.releaseQuota(transitioned, now);
   }
 
   private async releaseQuota(asset: MediaAssetRecord, now: Date): Promise<void> {
@@ -285,7 +429,7 @@ export class MongoMediaAssetStore {
   async cleanupCandidates(now: Date): Promise<MediaAssetRecord[]> {
     return this.assets
       .find({
-        status: { $in: ["reserving", "pending", "uploaded", "delete_pending", "orphaned"] },
+        status: { $in: ["reserving", "pending", "quarantined", "scanning", "rejected", "uploaded", "delete_pending", "orphaned"] },
         deleteAfter: { $lte: now.toISOString() },
       })
       .limit(200)

@@ -48,6 +48,10 @@ export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
 };
 
 export const toolScopes: Record<string, readonly McpScope[]> = {
+  iniciar_carga_multipart_media: ["notes:write"],
+  reanudar_carga_multipart_media: ["notes:write"],
+  completar_carga_multipart_media: ["notes:write"],
+  abortar_carga_multipart_media: ["notes:write"],
   enviar_acreditacion: ["agenda:write"],
   seleccionar_ordenar_medios_instagram: ["notes:write"],
   obtener_versiones_deployadas: ["notes:read"],
