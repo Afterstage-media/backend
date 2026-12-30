@@ -11,7 +11,15 @@ import {
 
 export const MEDIA_CONTENT_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 export type MediaContentType = (typeof MEDIA_CONTENT_TYPES)[number];
-export const MEDIA_MULTIPART_CONTENT_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/quicktime", "video/webm"] as const;
+export const MEDIA_MULTIPART_CONTENT_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
+] as const;
 export type MultipartMediaContentType = (typeof MEDIA_MULTIPART_CONTENT_TYPES)[number];
 
 export type MediaUploadInput = {
@@ -133,14 +141,23 @@ export class MediaGatewayClient {
   }
 
   async createMultipart(input: {
-    assetId: string; ownerId: string; contentId: string; contentType: MultipartMediaContentType; size: number;
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    contentType: MultipartMediaContentType;
+    size: number;
     quota: { reservationId: string; totalBytesAfterReservation: number; monthlyBytesAfterReservation: number };
   }): Promise<MediaMultipartSession> {
     const response = await this.request("/v1/multipart/init", { method: "POST", body: JSON.stringify(input) });
     return this.readMultipartResponse(response, input.assetId);
   }
 
-  async renewMultipart(input: { assetId: string; ownerId: string; contentId: string; uploadId: string }): Promise<MediaMultipartSession> {
+  async renewMultipart(input: {
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    uploadId: string;
+  }): Promise<MediaMultipartSession> {
     const response = await this.request("/v1/multipart/renew", { method: "POST", body: JSON.stringify(input) });
     return this.readMultipartResponse(response, input.assetId);
   }
@@ -148,46 +165,80 @@ export class MediaGatewayClient {
   private async readMultipartResponse(response: Response, assetId: string): Promise<MediaMultipartSession> {
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) throw new Error(String(data.error ?? `El gateway rechazó el multipart (${response.status})`));
-    if (typeof data.uploadId !== "string" || typeof data.key !== "string" || typeof data.grant !== "string" ||
-        typeof data.expiresAt !== "number" || typeof data.partSize !== "number" || typeof data.partCount !== "number") {
+    if (
+      typeof data.uploadId !== "string" ||
+      typeof data.key !== "string" ||
+      typeof data.grant !== "string" ||
+      typeof data.expiresAt !== "number" ||
+      typeof data.partSize !== "number" ||
+      typeof data.partCount !== "number"
+    ) {
       throw new Error("El gateway devolvió una sesión multipart incompleta");
     }
-    return { assetId, uploadId: data.uploadId, key: data.key, grant: data.grant, expiresAt: data.expiresAt,
-      partSize: data.partSize, partCount: data.partCount, reused: data.resumed === true,
-      uploadUrlTemplate: `${this.baseUrl}/v1/multipart/${encodeURIComponent(data.grant)}/parts/{partNumber}` };
+    return {
+      assetId,
+      uploadId: data.uploadId,
+      key: data.key,
+      grant: data.grant,
+      expiresAt: data.expiresAt,
+      partSize: data.partSize,
+      partCount: data.partCount,
+      reused: data.resumed === true,
+      uploadUrlTemplate: `${this.baseUrl}/v1/multipart/${encodeURIComponent(data.grant)}/parts/{partNumber}`,
+    };
   }
 
   async listMultipart(grant: string): Promise<{ status: string; parts: MediaMultipartSession["parts"] }> {
     const response = await this.request(`/v1/multipart/${encodeURIComponent(grant)}`, { method: "GET" });
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!response.ok || typeof data.status !== "string" || !Array.isArray(data.parts)) throw new Error(String(data.error ?? "No se pudo consultar la sesión multipart"));
+    if (!response.ok || typeof data.status !== "string" || !Array.isArray(data.parts))
+      throw new Error(String(data.error ?? "No se pudo consultar la sesión multipart"));
     return { status: data.status, parts: data.parts as MediaMultipartSession["parts"] };
   }
 
   async completeMultipart(grant: string): Promise<{ key: string; size: number; status: string }> {
     const response = await this.request(`/v1/multipart/${encodeURIComponent(grant)}`, { method: "POST" });
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!response.ok || typeof data.key !== "string" || typeof data.status !== "string" || typeof data.size !== "number") {
+    if (
+      !response.ok ||
+      typeof data.key !== "string" ||
+      typeof data.status !== "string" ||
+      typeof data.size !== "number"
+    ) {
       throw new Error(String(data.error ?? `No se pudo completar multipart (${response.status})`));
     }
     return { key: data.key, size: data.size, status: data.status };
   }
 
-  async abortMultipart(input: { assetId: string; ownerId: string; contentId: string; uploadId: string }): Promise<void> {
+  async abortMultipart(input: {
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    uploadId: string;
+  }): Promise<void> {
     const response = await this.request("/v1/multipart/abort", { method: "POST", body: JSON.stringify(input) });
     if (!response.ok) throw new Error(`No se pudo abortar el multipart (${response.status})`);
   }
 
   async readQuarantine(ownerId: string, assetId: string, timeoutMs = 10 * 60_000): Promise<Response> {
-    return this.request(`/v1/quarantine/${encodeURIComponent(ownerId)}/${encodeURIComponent(assetId)}`, { method: "GET" }, timeoutMs);
+    return this.request(
+      `/v1/quarantine/${encodeURIComponent(ownerId)}/${encodeURIComponent(assetId)}`,
+      { method: "GET" },
+      timeoutMs,
+    );
   }
 
   async promoteQuarantine(ownerId: string, assetId: string, contentId: string): Promise<{ key: string }> {
-    const response = await this.request(`/v1/quarantine/${encodeURIComponent(ownerId)}/${encodeURIComponent(assetId)}/promote`, {
-      method: "POST", body: JSON.stringify({ contentId, scanResult: "clean" })
-    });
+    const response = await this.request(
+      `/v1/quarantine/${encodeURIComponent(ownerId)}/${encodeURIComponent(assetId)}/promote`,
+      {
+        method: "POST",
+        body: JSON.stringify({ contentId, scanResult: "clean" }),
+      },
+    );
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!response.ok || typeof data.key !== "string") throw new Error(String(data.error ?? `No se pudo promover el medio (${response.status})`));
+    if (!response.ok || typeof data.key !== "string")
+      throw new Error(String(data.error ?? `No se pudo promover el medio (${response.status})`));
     return { key: data.key };
   }
 
@@ -226,7 +277,12 @@ export class MediaGatewayClient {
     return { objects: data.objects, cursor: data.cursor ?? null };
   }
 
-  async serviceAbortMultipart(input: { assetId: string; ownerId: string; contentId: string; uploadId: string }): Promise<void> {
+  async serviceAbortMultipart(input: {
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    uploadId: string;
+  }): Promise<void> {
     await this.abortMultipart(input);
   }
 
@@ -256,7 +312,11 @@ export class MediaAssetService {
     return Boolean(endpoint && endpoint.trim() && token && token.trim());
   }
 
-  async createUploadGrants(contentId: string, files: MediaUploadInput[], ownerId?: string): Promise<MediaUploadGrant[]> {
+  async createUploadGrants(
+    contentId: string,
+    files: MediaUploadInput[],
+    ownerId?: string,
+  ): Promise<MediaUploadGrant[]> {
     if (!this.configured) throw new MediaStorageUnavailableError();
     const grants: MediaUploadGrant[] = [];
     for (const file of files) {
@@ -291,10 +351,18 @@ export class MediaAssetService {
     return grants;
   }
 
-  async createMultipartSession(ownerId: string, contentId: string, input: MediaMultipartInput): Promise<MediaMultipartSession> {
+  async createMultipartSession(
+    ownerId: string,
+    contentId: string,
+    input: MediaMultipartInput,
+  ): Promise<MediaMultipartSession> {
     if (!this.configured) throw new MediaStorageUnavailableError();
     const maxBytes = Number(process.env.MEDIA_MAX_MULTIPART_OBJECT_BYTES ?? 200 * 1024 * 1024);
-    if (!Number.isSafeInteger(input.size) || input.size <= Number(process.env.MEDIA_MAX_OBJECT_BYTES ?? 5 * 1024 * 1024) || input.size > maxBytes) {
+    if (
+      !Number.isSafeInteger(input.size) ||
+      input.size <= Number(process.env.MEDIA_MAX_OBJECT_BYTES ?? 5 * 1024 * 1024) ||
+      input.size > maxBytes
+    ) {
       throw new MediaAssetConflictError("multipart_size_not_allowed");
     }
     const id = randomUUID();
@@ -309,8 +377,10 @@ export class MediaAssetService {
       contentType: input.contentType,
       sizeBytes: input.size,
     });
-    if (["uploaded", "linked", "rejected", "deleted"].includes(reservation.status)) throw new MediaAssetConflictError("upload_session_closed");
-    if (["quarantined", "scanning"].includes(reservation.status)) throw new MediaAssetConflictError(`multipart_${reservation.status}`);
+    if (["uploaded", "linked", "rejected", "deleted"].includes(reservation.status))
+      throw new MediaAssetConflictError("upload_session_closed");
+    if (["quarantined", "scanning"].includes(reservation.status))
+      throw new MediaAssetConflictError(`multipart_${reservation.status}`);
     const sessionInput = {
       assetId: reservation._id,
       ownerId,
@@ -334,8 +404,14 @@ export class MediaAssetService {
     if (!this.configured) throw new MediaStorageUnavailableError();
     const asset = await this.store.getOwned(assetId, ownerId);
     if (!asset || !asset.uploadId || !asset.requestedContentId) throw new MediaAssetNotFoundError(assetId);
-    if (asset.status !== "pending" && asset.status !== "quarantined") throw new MediaAssetConflictError(`multipart_${asset.status}`);
-    const session = await this.gateway.renewMultipart({ assetId, ownerId, contentId: asset.requestedContentId, uploadId: asset.uploadId });
+    if (asset.status !== "pending" && asset.status !== "quarantined")
+      throw new MediaAssetConflictError(`multipart_${asset.status}`);
+    const session = await this.gateway.renewMultipart({
+      assetId,
+      ownerId,
+      contentId: asset.requestedContentId,
+      uploadId: asset.uploadId,
+    });
     const listed = await this.gateway.listMultipart(session.grant);
     return { ...session, status: listed.status, parts: listed.parts };
   }
@@ -347,7 +423,12 @@ export class MediaAssetService {
     if (asset.status === "uploaded" || asset.status === "linked") return this.toResponse(asset);
     const wasPending = asset.status === "pending";
     if (asset.status === "pending" || asset.status === "quarantined") {
-      const completed = await this.gateway.renewMultipart({ assetId, ownerId, contentId: asset.requestedContentId, uploadId: asset.uploadId });
+      const completed = await this.gateway.renewMultipart({
+        assetId,
+        ownerId,
+        contentId: asset.requestedContentId,
+        uploadId: asset.uploadId,
+      });
       const result = await this.gateway.completeMultipart(completed.grant);
       if (result.size !== asset.sizeBytes) throw new Error("El gateway no confirmó el tamaño de la cuarentena");
       if (result.status === "clean" && result.key) {
@@ -365,17 +446,19 @@ export class MediaAssetService {
       const result = await this.scanMultipartAsset(claimed);
       if (result.status === "infected") {
         await this.store.finishRejectedScan(assetId, ownerId, result.reason || "malware_detected");
-        await this.gateway.deleteQuarantine({ assetId, ownerId, contentId: claimed.requestedContentId! }).catch((error) =>
-          this.store.recordError(assetId, error instanceof Error ? error.message : String(error)),
-        );
+        await this.gateway
+          .deleteQuarantine({ assetId, ownerId, contentId: claimed.requestedContentId! })
+          .catch((error) => this.store.recordError(assetId, error instanceof Error ? error.message : String(error)));
         throw new MediaMalwareDetectedError();
       }
-      if (result.status !== "clean") throw new MediaScannerUnavailableError("El escáner devolvió un resultado no concluyente");
+      if (result.status !== "clean")
+        throw new MediaScannerUnavailableError("El escáner devolvió un resultado no concluyente");
       const promoted = await this.gateway.promoteQuarantine(ownerId, assetId, claimed.requestedContentId!);
       const clean = await this.store.finishCleanScan(assetId, ownerId, promoted.key);
       return this.toResponse(clean);
     } catch (error) {
-      if (!(error instanceof MediaMalwareDetectedError)) await this.store.failScan(assetId, ownerId, error instanceof Error ? error.message : String(error));
+      if (!(error instanceof MediaMalwareDetectedError))
+        await this.store.failScan(assetId, ownerId, error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
@@ -386,7 +469,12 @@ export class MediaAssetService {
     if (asset.status === "deleted" || asset.status === "rejected") return;
     if (asset.status === "scanning") throw new MediaAssetConflictError("scan_in_progress");
     if (asset.status === "pending" && asset.uploadId && asset.requestedContentId) {
-      await this.gateway.serviceAbortMultipart({ assetId, ownerId, contentId: asset.requestedContentId, uploadId: asset.uploadId });
+      await this.gateway.serviceAbortMultipart({
+        assetId,
+        ownerId,
+        contentId: asset.requestedContentId,
+        uploadId: asset.uploadId,
+      });
     } else if (asset.status === "quarantined") {
       if (!asset.requestedContentId) throw new MediaAssetNotFoundError(assetId);
       await this.gateway.deleteQuarantine({ assetId, ownerId, contentId: asset.requestedContentId });
@@ -396,12 +484,15 @@ export class MediaAssetService {
     await this.store.markDeleted(assetId);
   }
 
-  private async scanMultipartAsset(asset: MediaAssetRecord): Promise<{ status: "clean" | "infected" | "unknown"; reason?: string }> {
+  private async scanMultipartAsset(
+    asset: MediaAssetRecord,
+  ): Promise<{ status: "clean" | "infected" | "unknown"; reason?: string }> {
     const endpoint = process.env.MEDIA_SCANNER_URL;
     const scannerToken = process.env.MEDIA_SCANNER_TOKEN;
     if (!endpoint || !scannerToken || !asset.ownerId) throw new MediaScannerUnavailableError();
     const source = await this.gateway.readQuarantine(asset.ownerId, asset._id);
-    if (!source.ok || !source.body) throw new MediaScannerUnavailableError(`No se pudo leer cuarentena para escaneo (${source.status})`);
+    if (!source.ok || !source.body)
+      throw new MediaScannerUnavailableError(`No se pudo leer cuarentena para escaneo (${source.status})`);
     const headers = new Headers({
       "Content-Type": asset.contentType,
       "Content-Length": String(asset.sizeBytes),
@@ -417,9 +508,21 @@ export class MediaAssetService {
       signal: AbortSignal.timeout(Number(process.env.MEDIA_SCANNER_TIMEOUT_MS ?? 10 * 60_000)),
     } as RequestInit & { duplex: "half" });
     if (!scannerResponse.ok) throw new MediaScannerUnavailableError(`El escáner respondió ${scannerResponse.status}`);
-    const data = (await scannerResponse.json().catch(() => ({}))) as { result?: unknown; reason?: unknown; bytesScanned?: unknown; sha256?: unknown };
-    if (data.result === "clean" && data.bytesScanned === asset.sizeBytes && typeof data.sha256 === "string" && /^[a-f0-9]{64}$/i.test(data.sha256)) return { status: "clean" };
-    if (data.result === "infected") return { status: "infected", reason: typeof data.reason === "string" ? data.reason : "malware_detected" };
+    const data = (await scannerResponse.json().catch(() => ({}))) as {
+      result?: unknown;
+      reason?: unknown;
+      bytesScanned?: unknown;
+      sha256?: unknown;
+    };
+    if (
+      data.result === "clean" &&
+      data.bytesScanned === asset.sizeBytes &&
+      typeof data.sha256 === "string" &&
+      /^[a-f0-9]{64}$/i.test(data.sha256)
+    )
+      return { status: "clean" };
+    if (data.result === "infected")
+      return { status: "infected", reason: typeof data.reason === "string" ? data.reason : "malware_detected" };
     return { status: "unknown" };
   }
 
@@ -460,8 +563,17 @@ export class MediaAssetService {
     let removed = 0;
     for (const asset of candidates) {
       try {
-        if (asset.ownerId && asset.requestedContentId && asset.uploadId && ["pending", "quarantined", "scanning", "rejected"].includes(asset.status)) {
-          await this.gateway.deleteQuarantine({ assetId: asset._id, ownerId: asset.ownerId, contentId: asset.requestedContentId });
+        if (
+          asset.ownerId &&
+          asset.requestedContentId &&
+          asset.uploadId &&
+          ["pending", "quarantined", "scanning", "rejected"].includes(asset.status)
+        ) {
+          await this.gateway.deleteQuarantine({
+            assetId: asset._id,
+            ownerId: asset.ownerId,
+            contentId: asset.requestedContentId,
+          });
         } else {
           await this.gateway.remove(asset.key);
         }

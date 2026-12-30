@@ -824,34 +824,76 @@ export const createRemoteMcpServer = (
       "iniciar_carga_multipart_media",
       {
         title: "Iniciar carga privada de medios",
-        description: "Reserva cuota y crea o reanuda una sesión multipart privada ligada a tu usuario y a una nota. Las partes se suben al gateway; el resultado queda en cuarentena hasta escaneo limpio.",
+        description:
+          "Reserva cuota y crea o reanuda una sesión multipart privada ligada a tu usuario y a una nota. Las partes se suben al gateway; el resultado queda en cuarentena hasta escaneo limpio.",
         inputSchema: {
           contentId: z.string().uuid(),
-          contentType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/quicktime", "video/webm"]),
+          contentType: z.enum([
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/gif",
+            "video/mp4",
+            "video/quicktime",
+            "video/webm",
+          ]),
           size: z.number().int().positive(),
-          idempotencyKey: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/),
+          idempotencyKey: z
+            .string()
+            .trim()
+            .min(8)
+            .max(128)
+            .regex(/^[A-Za-z0-9._:-]+$/),
         },
-        outputSchema: z.object({ assetId: z.string(), uploadId: z.string(), grant: z.string(), key: z.string(),
-          partSize: z.number(), partCount: z.number(), expiresAt: z.number(), uploadUrlTemplate: z.string(), reused: z.boolean().optional() }),
+        outputSchema: z.object({
+          assetId: z.string(),
+          uploadId: z.string(),
+          grant: z.string(),
+          key: z.string(),
+          partSize: z.number(),
+          partCount: z.number(),
+          expiresAt: z.number(),
+          uploadUrlTemplate: z.string(),
+          reused: z.boolean().optional(),
+        }),
         annotations: { destructiveHint: false, idempotentHint: true },
         _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
       },
       async ({ contentId, contentType, size, idempotencyKey }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
         await manager.required(contentId);
-        return textResult(await media.createMultipartSession(actor.userId, contentId, { contentType, size, idempotencyKey }));
+        return textResult(
+          await media.createMultipartSession(actor.userId, contentId, { contentType, size, idempotencyKey }),
+        );
       },
     );
     registerTool(
       "reanudar_carga_multipart_media",
       {
         title: "Reanudar carga multipart",
-        description: "Renueva el grant y lista las partes confirmadas de una carga privada propia para continuar desde la parte pendiente.",
+        description:
+          "Renueva el grant y lista las partes confirmadas de una carga privada propia para continuar desde la parte pendiente.",
         inputSchema: { assetId: z.string().uuid() },
-        outputSchema: z.object({ assetId: z.string(), uploadId: z.string(), grant: z.string(), key: z.string(), partSize: z.number(),
-          partCount: z.number(), expiresAt: z.number(), uploadUrlTemplate: z.string(), status: z.string(), parts: z.array(z.object({
-            partNumber: z.number(), etag: z.string(), size: z.number(), sha256: z.string(), uploadedAt: z.string(),
-          })) }),
+        outputSchema: z.object({
+          assetId: z.string(),
+          uploadId: z.string(),
+          grant: z.string(),
+          key: z.string(),
+          partSize: z.number(),
+          partCount: z.number(),
+          expiresAt: z.number(),
+          uploadUrlTemplate: z.string(),
+          status: z.string(),
+          parts: z.array(
+            z.object({
+              partNumber: z.number(),
+              etag: z.string(),
+              size: z.number(),
+              sha256: z.string(),
+              uploadedAt: z.string(),
+            }),
+          ),
+        }),
         annotations: { destructiveHint: false, idempotentHint: true },
         _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
       },
@@ -864,10 +906,19 @@ export const createRemoteMcpServer = (
       "completar_carga_multipart_media",
       {
         title: "Completar y analizar medio",
-        description: "Completa la sesión propia, transmite el objeto de cuarentena al escáner configurado y solo devuelve una URL pública si el resultado es CLEAN.",
+        description:
+          "Completa la sesión propia, transmite el objeto de cuarentena al escáner configurado y solo devuelve una URL pública si el resultado es CLEAN.",
         inputSchema: { assetId: z.string().uuid() },
-        outputSchema: z.object({ id: z.string(), mediaAssetId: z.string(), storage: z.literal("r2"), key: z.string(), url: z.string(),
-          mediaType: z.enum(["image", "video"]), altText: z.string(), credit: z.string() }),
+        outputSchema: z.object({
+          id: z.string(),
+          mediaAssetId: z.string(),
+          storage: z.literal("r2"),
+          key: z.string(),
+          url: z.string(),
+          mediaType: z.enum(["image", "video"]),
+          altText: z.string(),
+          credit: z.string(),
+        }),
         annotations: { destructiveHint: false, idempotentHint: true },
         _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
       },
@@ -880,7 +931,8 @@ export const createRemoteMcpServer = (
       "abortar_carga_multipart_media",
       {
         title: "Abortar carga multipart",
-        description: "Aborta o elimina de cuarentena una carga multipart propia que todavía no fue promovida como limpia.",
+        description:
+          "Aborta o elimina de cuarentena una carga multipart propia que todavía no fue promovida como limpia.",
         inputSchema: { assetId: z.string().uuid() },
         outputSchema: z.object({ aborted: z.literal(true) }),
         annotations: { destructiveHint: true, idempotentHint: true },
