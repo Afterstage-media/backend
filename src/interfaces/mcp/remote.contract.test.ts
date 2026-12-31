@@ -1093,9 +1093,17 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       ...authInfo(["editor"]),
       extra: { userId: "editor-1", roles: ["editor"], permissions: ["instagram:metrics"] },
     };
-    const growth = await client.callTool({ name: "analizar_crecimiento_instagram", arguments: { days: 7 } });
+    const growth = await client.callTool({
+      name: "analizar_crecimiento_instagram",
+      arguments: { days: 7, placement: "story", dayType: "extra" },
+    });
     assert.equal(growth.isError, undefined);
     assert.equal((growth.structuredContent as { days: number }).days, 7);
+    assert.equal(
+      (growth.structuredContent as { editorialReview: { coveragePercent: number | null } }).editorialReview
+        .coveragePercent,
+      null,
+    );
     currentAuth = authInfo(["editor"]);
     const stateChange = await client.callTool({
       name: "cambiar_estado_nota",

@@ -2015,6 +2015,7 @@ export class ContentManager {
         instagramDailyExtraReason: trimmedReason,
         instagramDailyExtraMax: policyMax,
         instagramDailyExtraSpacingHours: policySpacingHours,
+        editorialMetadata: { ...current.editorialMetadata, dayType: "extra" },
       } as ContentPatch);
       if (!marked) {
         const latest = await this.required(id);
@@ -2299,10 +2300,11 @@ export class ContentManager {
       city?: string;
       audienceAge?: string;
       dayType?: "normal" | "extra";
+      placement?: "feed" | "story";
     },
     now = Date.now(),
   ) {
-    const [contents, accounts] = await Promise.all([this.store.list("published"), this.store.instagramAccounts()]);
+    const [contents, accounts] = await Promise.all([this.store.list(), this.store.instagramAccounts()]);
     return analyzeInstagramGrowth(contents, accounts, options, now);
   }
 

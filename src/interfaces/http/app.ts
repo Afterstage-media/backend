@@ -2724,6 +2724,7 @@ export const createApp = async (
         city: z.string().trim().min(1).max(120).optional(),
         audienceAge: z.string().trim().min(1).max(80).optional(),
         dayType: z.enum(["normal", "extra"]).optional(),
+        placement: z.enum(["feed", "story"]).optional(),
       })
       .parse(request.query);
     response.json(await manager.instagramGrowth(query));
