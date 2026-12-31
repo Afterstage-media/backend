@@ -4,12 +4,18 @@ import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { ContentManager, hasVerifiedDailyOriginalVisual, instagramPhotoRightsReadiness } from "./content-manager.js";
+import {
+  ContentManager,
+  EditorialReviewError,
+  hasVerifiedDailyOriginalVisual,
+  instagramPhotoRightsReadiness,
+} from "./content-manager.js";
 import { AiWriter } from "../infrastructure/integrations/ai.js";
 import { MetaPublisher } from "../infrastructure/integrations/meta.js";
 import { ContentStore } from "../infrastructure/persistence/content-store.js";
 import { MediaAssetStore } from "../infrastructure/persistence/media-assets.js";
 import { MemorySocialTemplateStore } from "../infrastructure/persistence/social-templates.js";
+import { publicationRevisionFor } from "../domain/content/publication-events.js";
 
 test("la simulación no altera el estado editorial", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-"));
@@ -1093,6 +1099,12 @@ test("noticias e historias editoriales generan JPEG reales en borrador, sin publ
 });
 
 test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derechos y ALT", async (context) => {
+  const previousReviewFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  context.after(() => {
+    if (previousReviewFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = previousReviewFlag;
+  });
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-carousel-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   let publications = 0;
@@ -1234,6 +1246,16 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.equal(replay.id, carousel.id);
   assert.equal((await manager.required(carousel.id)).assets.length, 4);
   await assert.rejects(() => manager.publishDailyEditorial(carousel.id, "2026-12-21"), /foto o afiche original/);
+  const revision = publicationRevisionFor(carousel);
+  assert.ok(revision);
+  await manager.reviewDailyEditorialCandidate({
+    id: carousel.id,
+    expectedRevision: revision,
+    decision: "accepted",
+    reason: "Fuente, datos, créditos y visual coinciden con la preview.",
+    reviewerId: "dot-reviewer-fixture",
+    idempotencyKey: "review:feed:accepted1",
+  });
   const published = await manager.publishDailyEditorial(carousel.id, "2026-12-20");
   assert.equal(published.status, "published");
   assert.equal(published.remoteIds.instagram, "fixture-daily-media");
@@ -1310,6 +1332,137 @@ test("un borrador necesita una foto real, pero no una revisión de derechos para
   assert.equal(attached.socialSlides?.length, 1);
   await manager.update(draft.id, { status: "approved" });
   assert.equal((await manager.publish(draft.id)).status, "published");
+});
+
+test("la revisión IA exige bandera, revisión vigente, decisión idempotente y aceptación antes de publicar stories", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-ai-editorial-review-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previousFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "false";
+  context.after(() => {
+    if (previousFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = previousFlag;
+  });
+  let publications = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        publications += 1;
+        return { instagram: "fixture-story-media" };
+      },
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  const story = await manager.prepareEditorialStoryDraft(template, {
+    title: "La banda anunció una fecha en Buenos Aires",
+    summary: "El show será el 20 de marzo.",
+    headline: "La banda tocará en Buenos Aires",
+    body: "El show será el 20 de marzo · Fuente: Sello",
+    instagramCopy: "La banda confirmó una fecha.",
+    source: "https://label.example/news",
+    sourceLabel: "Sello",
+    tags: ["música"],
+    idempotencyKey: "daily-news-story:2026-12-30",
+  });
+  assert.equal((await manager.publishDailyEditorialStory(story.id, "2026-12-30")).status, "draft");
+  assert.equal(publications, 0);
+  const firstRevision = publicationRevisionFor(story);
+  assert.ok(firstRevision);
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: story.id,
+        expectedRevision: firstRevision,
+        decision: "accepted",
+        reason: "Hechos correctos y preview pertinente.",
+        reviewerId: "dot-reviewer",
+        idempotencyKey: "review:story:attempt1",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "disabled",
+  );
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  await manager.update(story.id, { instagramCopy: "La banda confirmó el show del 20 de marzo." });
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: story.id,
+        expectedRevision: firstRevision,
+        decision: "accepted",
+        reason: "Hechos correctos y preview pertinente.",
+        reviewerId: "dot-reviewer",
+        idempotencyKey: "review:story:stale",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
+  );
+  const queue = await manager.listDailyEditorialReviewQueue();
+  const current = queue.find((candidate) => candidate.id === story.id);
+  assert.ok(current);
+  const currentRevision = current.revision;
+  assert.ok(currentRevision);
+  const rejected = await manager.reviewDailyEditorialCandidate({
+    id: story.id,
+    expectedRevision: currentRevision,
+    decision: "rejected",
+    reason: "La fuente no sustenta el dato práctico del copy.",
+    reviewerId: "dot-reviewer",
+    idempotencyKey: "review:story:reject1",
+  });
+  assert.equal(rejected.status, "draft");
+  const rejectedRetry = await manager.reviewDailyEditorialCandidate({
+    id: story.id,
+    expectedRevision: currentRevision,
+    decision: "rejected",
+    reason: "La fuente no sustenta el dato práctico del copy.",
+    reviewerId: "dot-reviewer",
+    idempotencyKey: "review:story:reject1",
+  });
+  assert.equal(rejectedRetry.editorialAiReview?.reviewerId, "dot-reviewer");
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: story.id,
+        expectedRevision: currentRevision,
+        decision: "accepted",
+        reason: "La revisión debería haber sido regenerada.",
+        reviewerId: "dot-reviewer",
+        idempotencyKey: "review:story:conflicting",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  await manager.update(story.id, { instagramCopy: "La banda tocará en Buenos Aires el 20 de marzo." });
+  const regenerated = (await manager.listDailyEditorialReviewQueue()).find((candidate) => candidate.id === story.id);
+  assert.ok(regenerated);
+  assert.ok(regenerated.revision);
+  const accepted = await manager.reviewDailyEditorialCandidate({
+    id: story.id,
+    expectedRevision: regenerated.revision,
+    decision: "accepted",
+    reason: "Hechos y fuente coinciden; visual y formato válidos.",
+    reviewerId: "dot-reviewer",
+    idempotencyKey: "review:story:accept2",
+  });
+  assert.equal(accepted.status, "approved");
+  const acceptedRetry = await manager.reviewDailyEditorialCandidate({
+    id: story.id,
+    expectedRevision: regenerated.revision,
+    decision: "accepted",
+    reason: "Hechos y fuente coinciden; visual y formato válidos.",
+    reviewerId: "dot-reviewer",
+    idempotencyKey: "review:story:accept2",
+  });
+  assert.equal(acceptedRetry.status, "approved");
+  assert.equal((await manager.publishDailyEditorialStory(story.id, "2026-12-30")).status, "published");
+  assert.equal(
+    (await manager.publishDailyEditorialStory(story.id, "2026-12-30")).remoteIds.instagram,
+    "fixture-story-media",
+  );
+  assert.equal(publications, 1);
 });
 
 test("el respaldo diario sin imagen original no llega a publicación", async () => {

@@ -42,6 +42,7 @@ import type { EditorialPressImage } from "../infrastructure/integrations/editori
 import { MediaAssetService } from "../infrastructure/integrations/media-storage.js";
 import { SocialTemplateRenderer } from "../infrastructure/integrations/social-template-renderer.js";
 import { OpenverseClient } from "../infrastructure/integrations/openverse.js";
+import { publicationRevisionFor } from "../domain/content/publication-events.js";
 
 export class InstagramDailyQuotaError extends Error {
   constructor() {
@@ -65,6 +66,21 @@ export class ContentIdempotentOperationError extends Error {
         : "La clave de idempotencia ya se usó con otros datos.",
     );
     this.name = "ContentIdempotentOperationError";
+  }
+}
+
+export class EditorialReviewError extends Error {
+  constructor(readonly reason: "disabled" | "stale_revision" | "conflict" | "not_reviewable") {
+    super(
+      reason === "disabled"
+        ? "La revisión editorial automatizada está desactivada"
+        : reason === "stale_revision"
+          ? "La pieza cambió desde la revisión; consultá la cola y evaluá su versión actual"
+          : reason === "conflict"
+            ? "La clave de revisión ya se usó con otra decisión"
+            : "La pieza no es un candidato editorial diario revisable",
+    );
+    this.name = "EditorialReviewError";
   }
 }
 
@@ -1404,6 +1420,13 @@ export class ContentManager {
   async update(id: string, input: unknown): Promise<ContentItem> {
     const current = await this.required(id);
     const patch = parsePatch(contentInputSchema, input);
+    const resulting = { ...current, ...patch } as ContentItem;
+    if (
+      this.isDailyEditorialCandidate(current) &&
+      ["approved", "scheduled"].includes(resulting.status) &&
+      !this.hasAcceptedEditorialReview(resulting)
+    )
+      throw new EditorialReviewError("stale_revision");
     if (current.status === "publishing") {
       if (current.channels.includes("instagram")) throw new InstagramPublicationGuardError("in_progress");
       throw new Error("No se puede editar el contenido mientras se está publicando");
@@ -1689,6 +1712,7 @@ export class ContentManager {
         "La pieza diaria necesita una foto o afiche original verificable; una gráfica de texto no alcanza",
       );
     }
+    if (!this.hasAcceptedEditorialReview(item)) return item;
     if (
       item.status === "published" ||
       item.status === "publishing" ||
@@ -1704,6 +1728,136 @@ export class ContentManager {
     return this.publish(id);
   }
 
+  private hasAcceptedEditorialReview(item: ContentItem) {
+    const revision = publicationRevisionFor(item);
+    return Boolean(
+      revision && item.editorialAiReview?.decision === "accepted" && item.editorialAiReview.revision === revision,
+    );
+  }
+
+  private isDailyEditorialCandidate(item: ContentItem) {
+    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2})$/.test(
+      item.idempotencyKey ?? "",
+    );
+  }
+
+  async listDailyEditorialReviewQueue(limit = 50) {
+    const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const candidates = (await this.store.list())
+      .filter((item) => this.isDailyEditorialCandidate(item))
+      .map((item) => ({ item, revision: publicationRevisionFor(item) }))
+      .filter(({ item, revision }) => Boolean(revision) && ["draft", "approved"].includes(item.status))
+      .sort((a, b) => b.item.updatedAt.localeCompare(a.item.updatedAt))
+      .slice(0, safeLimit);
+    return candidates.map(({ item, revision }) => ({
+      id: item.id,
+      status: item.status,
+      type: item.type,
+      title: item.title,
+      summary: item.summary,
+      body: item.body,
+      instagramCopy: item.instagramCopy,
+      source: item.source,
+      tags: item.tags,
+      idempotencyKey: item.idempotencyKey,
+      template: { id: item.socialTemplateId, version: item.socialTemplateVersion, data: item.socialTemplateData },
+      assets: item.assets.map(({ id, url, altText, credit, mediaType, photoRights }) => ({
+        id,
+        url,
+        altText,
+        credit,
+        mediaType,
+        photoRights,
+      })),
+      revision,
+      currentReview: item.editorialAiReview
+        ? {
+            decision: item.editorialAiReview.decision,
+            revision: item.editorialAiReview.revision,
+            reason: item.editorialAiReview.reason,
+            reviewedAt: item.editorialAiReview.reviewedAt,
+            isCurrent: item.editorialAiReview.revision === revision,
+          }
+        : null,
+    }));
+  }
+
+  async reviewDailyEditorialCandidate(input: {
+    id: string;
+    expectedRevision: string;
+    decision: "accepted" | "rejected";
+    reason: string;
+    reviewerId: string;
+    idempotencyKey: string;
+  }) {
+    if (process.env.EDITORIAL_AI_REVIEW_ENABLED !== "true") throw new EditorialReviewError("disabled");
+    const reason = input.reason.trim();
+    const idempotencyKey = idempotencyKeySchema.parse(input.idempotencyKey);
+    const current = await this.required(input.id);
+    if (
+      !this.isDailyEditorialCandidate(current) ||
+      !publicationRevisionFor(current) ||
+      reason.length < 10 ||
+      reason.length > 1000
+    )
+      throw new EditorialReviewError("not_reviewable");
+    const result = await this.store.recordEditorialAiReview({
+      id: input.id,
+      expectedRevision: input.expectedRevision,
+      decision: input.decision,
+      reason,
+      reviewerId: input.reviewerId,
+      idempotencyKey,
+      reviewedAt: new Date().toISOString(),
+    });
+    if (result.status === "stale") throw new EditorialReviewError("stale_revision");
+    if (result.status === "conflict" || !result.item) throw new EditorialReviewError("conflict");
+    return result.item;
+  }
+
+  async publishDailyEditorialStory(id: string, day: string): Promise<ContentItem> {
+    let item = await this.required(id);
+    if (
+      item.idempotencyKey !== `daily-news-story:${day}` ||
+      item.type !== "story" ||
+      item.channels.length !== 1 ||
+      item.channels[0] !== "instagram" ||
+      !item.socialTemplateId ||
+      !item.socialRenderedAt ||
+      item.assets.length !== 1 ||
+      !item.instagramCopy.trim()
+    )
+      throw new EditorialReviewError("not_reviewable");
+    if (!this.hasAcceptedEditorialReview(item)) return item;
+    if (
+      item.status === "published" ||
+      item.status === "publishing" ||
+      item.instagramPublicationState === "uncertain" ||
+      item.instagramPublicationState === "attempting" ||
+      item.remoteIds.instagram ||
+      item.publishedMediaId
+    )
+      return item;
+    if (item.status === "draft") item = await this.update(id, { status: "review" });
+    if (item.status === "review") item = await this.update(id, { status: "approved" });
+    if (item.status !== "approved") return item;
+    return this.publish(id);
+  }
+
+  async dailyEditorialReviewCandidates(day: string) {
+    return (await this.store.list())
+      .filter(
+        (item) =>
+          [
+            `weekly-news:${day}`,
+            `weekly-news:${day}:feed-0915`,
+            `weekly-news:${day}:feed-1415`,
+            `daily-news-story:${day}`,
+          ].includes(item.idempotencyKey ?? "") && this.hasAcceptedEditorialReview(item),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
   async dailyInstagramOccupant(day: string): Promise<ContentItem | undefined> {
     return regularFeedOccupant(await this.store.list(), day);
   }
@@ -1715,6 +1869,8 @@ export class ContentManager {
   /** Explicitly schedules a second, distinct editorial item without publishing it. */
   async scheduleInstagramEditorialExtra(id: string, scheduledAt: string, reason: string): Promise<ContentItem> {
     const current = await this.required(id);
+    if (this.isDailyEditorialCandidate(current) && !this.hasAcceptedEditorialReview(current))
+      throw new EditorialReviewError("not_reviewable");
     const trimmedReason = reason.trim();
     if (current.instagramDailyExtraReason) {
       if (current.status === "scheduled" && current.scheduledAt === scheduledAt) return current;
@@ -1806,6 +1962,8 @@ export class ContentManager {
     )
       throw new Error("Un extra requiere autorización administrativa y un motivo de 10 a 500 caracteres");
     const current = await this.required(id);
+    if (this.isDailyEditorialCandidate(current) && !this.hasAcceptedEditorialReview(current))
+      throw new EditorialReviewError("not_reviewable");
     if (current.status === "published" && current.channels.includes("instagram") && current.remoteIds.instagram) {
       throw new InstagramPublicationGuardError("already_published");
     }
