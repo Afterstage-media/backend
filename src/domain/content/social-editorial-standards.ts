@@ -29,11 +29,23 @@ export const socialEditorialStandards = {
 };
 
 const ruleList = z.array(z.string().trim().min(1).max(500)).min(1).max(30);
+const visualPolicyRule = z.string().trim().min(1).max(1000);
 export const socialEditorialStandardsSchema = z.object({
   purpose: z.string().trim().min(1).max(1000),
   accuracy: ruleList,
   writing: ruleList,
   images: ruleList,
+  // Optional for compatibility with stored records and MCP clients created before
+  // structured visual standards existed. Empty/unset dimensions do not alter the
+  // legacy `images` section.
+  visualPolicy: z
+    .object({
+      relevance: visualPolicyRule.optional(),
+      quality: visualPolicyRule.optional(),
+      truth: visualPolicyRule.optional(),
+      provenance: visualPolicyRule.optional(),
+    })
+    .optional(),
   finalCheck: ruleList,
 });
 export type SocialEditorialStandards = z.infer<typeof socialEditorialStandardsSchema>;
@@ -60,6 +72,12 @@ export const formatSocialEditorialStandards = (standards: SocialEditorialStandar
     ...standards.writing.map((rule) => `- ${rule}`),
     "Imágenes:",
     ...standards.images.map((rule) => `- ${rule}`),
+    "Criterios de evaluación visual (independientes entre sí):",
+    `- Relevancia: ${standards.visualPolicy?.relevance ?? "evaluá si la imagen corresponde al tema y a la pieza"}`,
+    `- Calidad y legibilidad: ${standards.visualPolicy?.quality ?? "evaluá resolución, encuadre y legibilidad en el formato de destino"}`,
+    `- Contexto y veracidad: ${standards.visualPolicy?.truth ?? "no infieras identidad, fecha, lugar o acción; distinguí lo verificado de lo incierto"}`,
+    `- Procedencia y atribución: ${standards.visualPolicy?.provenance ?? "registrá la fuente y el crédito cuando corresponda; no inventes autoría, permiso, licencia ni derechos"}`,
+    "Una fuente no oficial no descalifica por sí sola una imagen, y no se requiere una aprobación humana individual para recomendarla. Verificá la pertinencia con evidencia disponible y señalá dudas sobre contexto o derechos sin inventar certezas.",
     "Control final:",
     ...standards.finalCheck.map((rule) => `- ${rule}`),
   ].join("\n");

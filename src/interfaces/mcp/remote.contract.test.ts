@@ -741,16 +741,42 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     const standardsBefore = await client.callTool({ name: "obtener_estandares_publicaciones", arguments: {} });
     assert.equal(standardsBefore.isError, undefined);
     const initial = standardsBefore.structuredContent as {
-      standards: { purpose: string; accuracy: string[]; writing: string[]; images: string[]; finalCheck: string[] };
+      standards: {
+        purpose: string;
+        accuracy: string[];
+        writing: string[];
+        images: string[];
+        visualPolicy?: { relevance?: string; quality?: string; truth?: string; provenance?: string };
+        finalCheck: string[];
+      };
       revision: number;
     };
-    const standards = { ...initial.standards, purpose: "Informar con precisión." };
+    const standards = {
+      ...initial.standards,
+      purpose: "Informar con precisión.",
+      visualPolicy: {
+        relevance: "Fixture: pertinencia con tema y artista.",
+        quality: "Fixture: legibilidad móvil.",
+        truth: "Fixture: contexto confirmado.",
+        provenance: "Fixture: procedencia y atribución verificables.",
+      },
+    };
     const standardsAfter = await client.callTool({
       name: "actualizar_estandares_publicaciones",
-      arguments: { standards },
+      arguments: { standards, expectedRevision: initial.revision },
     });
     assert.equal(standardsAfter.isError, undefined);
     assert.equal((standardsAfter.structuredContent as { revision: number }).revision, initial.revision + 1);
+    const readBack = await client.callTool({ name: "obtener_estandares_publicaciones", arguments: {} });
+    assert.deepEqual(
+      (readBack.structuredContent as { standards: typeof standards }).standards.visualPolicy,
+      standards.visualPolicy,
+    );
+    const staleUpdate = await client.callTool({
+      name: "actualizar_estandares_publicaciones",
+      arguments: { standards, expectedRevision: initial.revision },
+    });
+    assert.equal(staleUpdate.isError, true);
     const catalogAfter = await client.callTool({ name: "listar_plantillas_sociales", arguments: {} });
     assert.equal(
       (catalogAfter.structuredContent as { editorialStandards: { purpose: string } }).editorialStandards.purpose,
