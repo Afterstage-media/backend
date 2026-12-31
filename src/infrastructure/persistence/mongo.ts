@@ -77,7 +77,7 @@ import {
   type TransportRequestInput,
 } from "../../domain/platform/types.js";
 import type { PlatformRepository } from "./platform-store.js";
-import { MongoSocialTemplateStore } from "./social-templates.js";
+import { MongoSocialTemplateStore, type SocialSettingsDoc } from "./social-templates.js";
 import { MongoSocialSeriesStore } from "./social-series.js";
 import { AiNewsManager, type AiNewsStore } from "../../application/ai-news-manager.js";
 import type { EditorialAutomationRun } from "../../application/editorial-scheduler.js";
@@ -1348,7 +1348,10 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
   const instagramConnections = createInstagramConnectionStore(db);
   const editorialVoice = new MongoEditorialVoiceStore(db.collection("editorial_voices"));
   const mail = new MongoMailStore(db);
-  const socialTemplates = new MongoSocialTemplateStore(db.collection<MongoRecord>("social_templates"));
+  const socialTemplates = new MongoSocialTemplateStore(
+    db.collection<MongoRecord>("social_templates"),
+    db.collection<SocialSettingsDoc>("social_settings"),
+  );
   const socialSeries = new MongoSocialSeriesStore(db.collection<MongoRecord>("social_publication_series"));
   const instagramTrustedCollaborators = createInstagramTrustedCollaboratorStore(db);
   const aiNews = new MongoAiNewsStore(

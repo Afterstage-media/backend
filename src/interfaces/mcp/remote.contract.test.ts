@@ -207,6 +207,8 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "listar_conversaciones_correo",
         "listar_notas",
         "listar_plantillas_sociales",
+        "obtener_estandares_publicaciones",
+        "actualizar_estandares_publicaciones",
         "listar_rutas_correo",
         "leer_conversacion_correo",
         "responder_conversacion_correo",
@@ -602,6 +604,37 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
       assets: [],
     });
 
+    const standardsBefore = await client.callTool({ name: "obtener_estandares_publicaciones", arguments: {} });
+    assert.equal(standardsBefore.isError, undefined);
+    const initial = standardsBefore.structuredContent as {
+      standards: { purpose: string; accuracy: string[]; writing: string[]; images: string[]; finalCheck: string[] };
+      revision: number;
+    };
+    const standards = { ...initial.standards, purpose: "Informar con precisión." };
+    const standardsAfter = await client.callTool({
+      name: "actualizar_estandares_publicaciones",
+      arguments: { standards },
+    });
+    assert.equal(standardsAfter.isError, undefined);
+    assert.equal((standardsAfter.structuredContent as { revision: number }).revision, initial.revision + 1);
+    const catalogAfter = await client.callTool({ name: "listar_plantillas_sociales", arguments: {} });
+    assert.equal(
+      (catalogAfter.structuredContent as { editorialStandards: { purpose: string } }).editorialStandards.purpose,
+      standards.purpose,
+    );
+    const invalidStandards = await client.callTool({
+      name: "actualizar_estandares_publicaciones",
+      arguments: { standards: { ...standards, purpose: "" } },
+    });
+    assert.equal(invalidStandards.isError, true);
+    currentAuth = authInfo(["auditor"]);
+    const forbiddenStandards = await client.callTool({
+      name: "actualizar_estandares_publicaciones",
+      arguments: { standards },
+    });
+    assert.equal(forbiddenStandards.isError, true);
+    currentAuth = authInfo(["editor"]);
+
     const voiceBefore = await client.callTool({ name: "obtener_voz_notero", arguments: {} });
     assert.equal(voiceBefore.isError, undefined);
     assert.equal((voiceBefore.structuredContent as { configured: boolean }).configured, false);
@@ -970,6 +1003,8 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "get_profile",
         "listar_notas",
         "listar_plantillas_sociales",
+        "obtener_estandares_publicaciones",
+        "actualizar_estandares_publicaciones",
         "listar_rutas_correo",
         "listar_conversaciones_correo",
         "leer_conversacion_correo",

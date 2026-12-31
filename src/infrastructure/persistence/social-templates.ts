@@ -3,11 +3,25 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Collection } from "mongodb";
 import {
+  defaultSocialEditorialStandards,
+  socialEditorialStandardsSchema,
+  type SocialEditorialStandards,
+  type SocialEditorialStandardsRecord,
+} from "../../domain/content/social-editorial-standards.js";
+import {
   socialTemplateSchema,
   type SocialTemplate,
   type SocialTemplateInput,
   type SocialTemplateRepository,
 } from "../../domain/content/social-template.js";
+
+export type SocialSettingsDoc = {
+  _id: string;
+  standards: SocialEditorialStandards;
+  revision: number;
+  updatedAt: string;
+  updatedBy: string;
+};
 
 type RecordDoc = Record<string, unknown> & { _id: string };
 const now = () => new Date().toISOString();
@@ -537,7 +551,30 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
 ];
 
 export class MongoSocialTemplateStore implements SocialTemplateRepository {
-  constructor(private readonly collection: Collection<RecordDoc>) {}
+  constructor(
+    private readonly collection: Collection<RecordDoc>,
+    private readonly settings: Collection<SocialSettingsDoc>,
+  ) {}
+  async getEditorialStandards(): Promise<SocialEditorialStandardsRecord> {
+    const doc = await this.settings.findOne({ _id: "social-editorial-standards" });
+    if (!doc) return defaultSocialEditorialStandards();
+    return {
+      standards: socialEditorialStandardsSchema.parse(doc.standards),
+      revision: Number(doc.revision),
+      updatedAt: String(doc.updatedAt),
+      updatedBy: String(doc.updatedBy),
+    };
+  }
+  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string) {
+    const record = { standards: socialEditorialStandardsSchema.parse(standards), updatedAt: now(), updatedBy: actorId };
+    const doc = await this.settings.findOneAndUpdate(
+      { _id: "social-editorial-standards" },
+      { $set: record, $inc: { revision: 1 } },
+      { upsert: true, returnDocument: "after" },
+    );
+    if (!doc) throw new Error("No se pudieron guardar los estándares");
+    return { ...record, revision: Number(doc.revision) };
+  }
   async init() {
     await Promise.all([
       this.collection.createIndex({ slug: 1, templateVersion: 1 }, { unique: true }),
@@ -615,6 +652,19 @@ export class MongoSocialTemplateStore implements SocialTemplateRepository {
 
 export class MemorySocialTemplateStore implements SocialTemplateRepository {
   private templates: SocialTemplate[] = [];
+  private editorialStandards = defaultSocialEditorialStandards();
+  async getEditorialStandards() {
+    return structuredClone(this.editorialStandards);
+  }
+  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string) {
+    this.editorialStandards = {
+      standards: socialEditorialStandardsSchema.parse(standards),
+      revision: this.editorialStandards.revision + 1,
+      updatedAt: now(),
+      updatedBy: actorId,
+    };
+    return this.getEditorialStandards();
+  }
   async init() {
     for (const template of starterSocialTemplates) {
       const current = await this.findBySlug(template.slug);

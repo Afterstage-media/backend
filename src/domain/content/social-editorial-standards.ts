@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const socialEditorialStandards = {
   purpose:
     "Producir periodismo musical útil, atractivo y verificable; el gancho sirve a la información y no la reemplaza.",
@@ -25,3 +27,25 @@ export const socialEditorialStandards = {
     "¿Hay datos pendientes o contradicciones que deban consultarse antes de guardar el borrador?",
   ],
 };
+
+const ruleList = z.array(z.string().trim().min(1).max(500)).min(1).max(30);
+export const socialEditorialStandardsSchema = z.object({
+  purpose: z.string().trim().min(1).max(1000),
+  accuracy: ruleList,
+  writing: ruleList,
+  images: ruleList,
+  finalCheck: ruleList,
+});
+export type SocialEditorialStandards = z.infer<typeof socialEditorialStandardsSchema>;
+export type SocialEditorialStandardsRecord = {
+  standards: SocialEditorialStandards;
+  revision: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+};
+export const defaultSocialEditorialStandards = (): SocialEditorialStandardsRecord => ({
+  standards: structuredClone(socialEditorialStandards),
+  revision: 0,
+  updatedAt: null,
+  updatedBy: null,
+});
