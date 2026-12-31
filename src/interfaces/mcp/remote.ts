@@ -47,7 +47,7 @@ import {
   instagramEditorialGraphicInputSchema,
   publicInstagramDraft,
 } from "../../domain/content/social-carousel.js";
-import { socialEditorialStandards } from "../../domain/content/social-editorial-standards.js";
+import { socialEditorialStandardsSchema } from "../../domain/content/social-editorial-standards.js";
 import type { SocialTemplateRepository } from "../../domain/content/social-template.js";
 import { MemorySocialTemplateStore } from "../../infrastructure/persistence/social-templates.js";
 import {
@@ -2802,6 +2802,48 @@ export const createRemoteMcpServer = (
     },
   );
 
+  const standardsOutputSchema = z.object({
+    standards: socialEditorialStandardsSchema,
+    revision: z.number().int().nonnegative(),
+    updatedAt: z.string().nullable(),
+    updatedBy: z.string().nullable(),
+  });
+
+  registerTool(
+    "obtener_estandares_publicaciones",
+    {
+      title: "Obtener estándares de publicaciones",
+      description: "Consulta los estándares editoriales generales y su revisión actual.",
+      inputSchema: {},
+      outputSchema: standardsOutputSchema,
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+    },
+    async (_input, extra) => {
+      authFromExtra(extra, "notes:read", readNotesRoles);
+      if (!socialTemplates) throw new Error("Los estándares no están configurados");
+      return textResult(await socialTemplates.getEditorialStandards());
+    },
+  );
+
+  registerTool(
+    "actualizar_estandares_publicaciones",
+    {
+      title: "Actualizar estándares de publicaciones",
+      description:
+        "Reemplaza los estándares editoriales generales. Consultá la revisión actual antes de editar y enviá todas las secciones.",
+      inputSchema: { standards: socialEditorialStandardsSchema },
+      outputSchema: standardsOutputSchema,
+      annotations: { destructiveHint: true, idempotentHint: false },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ standards }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", ["admin", "editor"]);
+      if (!socialTemplates) throw new Error("Los estándares no están configurados");
+      return textResult(await socialTemplates.updateEditorialStandards(standards, actor.userId));
+    },
+  );
+
   registerTool(
     "listar_plantillas_sociales",
     {
@@ -2846,7 +2888,7 @@ export const createRemoteMcpServer = (
         editorialGuidance: template.editorialGuidance,
       }));
       return textResult({
-        editorialStandards: socialEditorialStandards,
+        editorialStandards: (await socialTemplates.getEditorialStandards()).standards,
         templates,
         editorialGuides,
         totalStyles: templates.length,

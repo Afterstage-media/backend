@@ -30,7 +30,7 @@ import {
   instagramEditorialGraphicInputSchema,
   publicInstagramDraft,
 } from "../../domain/content/social-carousel.js";
-import { socialEditorialStandards } from "../../domain/content/social-editorial-standards.js";
+import { socialEditorialStandardsSchema } from "../../domain/content/social-editorial-standards.js";
 import { IdempotentOperationError, PressManager } from "../../application/press-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { EventsFeed } from "../../infrastructure/integrations/events-feed.js";
@@ -2151,7 +2151,20 @@ export const createApp = async (
           ? requestedStatus
           : "published";
     const all = await templateStore.list({ ...filters, status });
-    response.json(all.map((template) => ({ ...template, editorialStandards: socialEditorialStandards })));
+    const { standards } = await templateStore.getEditorialStandards();
+    response.json(all.map((template) => ({ ...template, editorialStandards: standards })));
+  });
+  app.get(
+    "/api/social-editorial-standards",
+    requireRole("admin", "editor", "press", "auditor"),
+    async (_request, response) => {
+      response.json(await templateStore.getEditorialStandards());
+    },
+  );
+  app.put("/api/social-editorial-standards", requireRole("admin", "editor"), async (request, response) => {
+    const standards = socialEditorialStandardsSchema.parse(request.body);
+    const actor = (request as typeof request & { actor?: Actor }).actor;
+    response.json(await templateStore.updateEditorialStandards(standards, actor?.id ?? "http"));
   });
   app.get("/api/social-series", requireRole("admin", "editor"), async (_request, response) => {
     const series = await seriesStore.list();

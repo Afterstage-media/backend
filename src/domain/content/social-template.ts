@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { SocialEditorialStandards, SocialEditorialStandardsRecord } from "./social-editorial-standards.js";
 
 export const socialTemplateStatus = ["draft", "published", "archived"] as const;
 export const socialEditorialSections = [
@@ -155,6 +156,11 @@ export type SocialVisualStyle = z.infer<typeof socialVisualStyleSchema>;
 export type SocialTemplateInput = z.input<typeof socialTemplateSchema>;
 export type SocialTemplateRepository = {
   init(): Promise<void>;
+  getEditorialStandards(): Promise<SocialEditorialStandardsRecord>;
+  updateEditorialStandards(
+    standards: SocialEditorialStandards,
+    actorId: string,
+  ): Promise<SocialEditorialStandardsRecord>;
   list(filters?: { section?: string; type?: string; status?: string; channel?: string }): Promise<SocialTemplate[]>;
   get(id: string): Promise<SocialTemplate | undefined>;
   findBySlug(slug: string): Promise<SocialTemplate | undefined>;
