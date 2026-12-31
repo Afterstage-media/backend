@@ -30,7 +30,14 @@ test("la simulación no altera el estado editorial", async (context) => {
   const created = await manager.create({
     title: "Prueba de publicación",
     channels: ["website"],
+    editorialMetadata: {
+      candidateId: "radar-fixture-1",
+      pillar: "descubrimientos",
+      topic: "Una banda regional",
+      city: "Rosario",
+    },
   });
+  assert.equal((await manager.required(created.id)).editorialMetadata?.candidateId, "radar-fixture-1");
   await manager.update(created.id, { status: "review" });
   await manager.update(created.id, { status: "approved" });
 

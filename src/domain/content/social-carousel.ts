@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { photoRightsInputSchema, type ContentItem } from "./types.js";
+import { editorialMetadataSchema, photoRightsInputSchema, type ContentItem } from "./types.js";
 
 export const publicInstagramDraft = (note: ContentItem, createdBy: string) => ({
   id: note.id,
@@ -58,6 +58,7 @@ export const instagramCarouselInputSchema = z.object({
   source: z.string().trim().min(1).max(500),
   author: z.string().trim().max(180).default(""),
   photographer: z.string().trim().max(180).default(""),
+  editorialMetadata: editorialMetadataSchema.optional(),
 });
 
 export const correctedCarouselImageSchema = z.object({ image: correctedImageInput });
@@ -69,6 +70,7 @@ export const instagramEditorialGraphicInputSchema = z.object({
   instagramCopy: z.string().trim().min(1).max(2200),
   source: z.string().trim().min(1).max(500),
   notes: z.string().trim().min(1).max(2000),
+  editorialMetadata: editorialMetadataSchema.optional(),
   tags: z.array(z.string().trim().min(1).max(80)).max(30).default([]),
   idempotencyKey: z.string().trim().min(1).max(200),
   slides: z
@@ -115,6 +117,7 @@ const instagramSocialPublicationBaseSchema = z.object({
   source: z.string().trim().min(1).max(500),
   author: z.string().trim().max(180).default(""),
   photographer: z.string().trim().max(180).default(""),
+  editorialMetadata: editorialMetadataSchema.optional(),
 });
 const validateSocialStorySlideCount = (
   input: { type: "post" | "story"; slides: unknown[] },

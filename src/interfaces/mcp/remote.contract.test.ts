@@ -362,6 +362,8 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     for (const tool of presentSocialCreationTools) {
       assert.equal((tool.annotations as { idempotentHint?: boolean } | undefined)?.idempotentHint, true);
     }
+    for (const tool of [carouselTool, publicationTool])
+      assert.ok((tool!.inputSchema as { properties?: Record<string, unknown> }).properties?.editorialMetadata);
     const template = (await socialTemplates.list({ status: "published", type: "carousel" }))[0]!;
     const mediaSelectionTool = tools.tools.find((tool) => tool.name === "seleccionar_ordenar_medios_instagram");
     assert.ok(mediaSelectionTool);
