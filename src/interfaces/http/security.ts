@@ -272,6 +272,7 @@ const rotatedJwtConfig = (required: boolean): JwtRotationConfig | undefined => {
     key === oldKey ||
     !Number.isFinite(activatedAt) ||
     !Number.isFinite(legacyVerifyUntil) ||
+    activatedAt > Date.now() + 30_000 ||
     legacyVerifyUntil <= activatedAt ||
     legacyVerifyUntil - activatedAt > 900_000
   ) {
