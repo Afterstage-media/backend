@@ -11,7 +11,7 @@ import {
   instagramPhotoRightsReadiness,
 } from "./content-manager.js";
 import { AiWriter } from "../infrastructure/integrations/ai.js";
-import { MetaPublisher } from "../infrastructure/integrations/meta.js";
+import { InstagramMediaValidationError, MetaPublisher } from "../infrastructure/integrations/meta.js";
 import { ContentStore } from "../infrastructure/persistence/content-store.js";
 import { MediaAssetStore } from "../infrastructure/persistence/media-assets.js";
 import { MemorySocialTemplateStore } from "../infrastructure/persistence/social-templates.js";
@@ -966,6 +966,34 @@ test("marca fallo permanente y no reintenta errores de permisos", async (context
   assert.equal(failed.nextAttemptAt, null);
 });
 
+test("marca como permanente una URL de imagen vacía antes de Meta y no repite el mismo error", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-invalid-instagram-media-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let calls = 0;
+  const publisher = {
+    publish: async () => {
+      calls += 1;
+      throw new InstagramMediaValidationError("Instagram requiere al menos una imagen con URL pública");
+    },
+  } as unknown as MetaPublisher;
+  const manager = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const item = await manager.create({
+    title: "Story sin URL del renderer",
+    channels: ["instagram"],
+    type: "story",
+    assets: [{ id: "fixture-image", url: "https://afterstage.test/story.png", credit: "Fixture" }],
+  });
+  await manager.update(item.id, { status: "review" });
+  await manager.update(item.id, { status: "approved" });
+
+  await assert.rejects(() => manager.publish(item.id), /al menos una imagen con URL pública/);
+  const failed = await manager.required(item.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.nextAttemptAt, null);
+  await manager.publishDue();
+  assert.equal(calls, 1);
+});
+
 test("publica canales y persiste ids remotos, slug web y container", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-success-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -1022,6 +1050,90 @@ test("publica canales y persiste ids remotos, slug web y container", async (cont
   assert.equal(published.remoteIds.instagram, "media-1");
   assert.equal(published.remoteIds.website, published.slug);
   assert.equal(published.publishedMediaId, "media-1");
+});
+
+test("publica una Story renderizada por flujo normal una vez y persiste el remote ID de Meta", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-rendered-story-publish-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = {
+    token: process.env.META_ACCESS_TOKEN,
+    account: process.env.META_INSTAGRAM_ACCOUNT_ID,
+    fetch: globalThis.fetch,
+  };
+  process.env.META_ACCESS_TOKEN = "fixture-token";
+  process.env.META_INSTAGRAM_ACCOUNT_ID = "fixture-account";
+  const calls: Array<{ url: string; body: URLSearchParams }> = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    calls.push({ url, body });
+    if (url.endsWith("/fixture-account/media")) return new Response(JSON.stringify({ id: "normal-story-container" }));
+    if (url.includes("/normal-story-container?fields=status_code"))
+      return new Response(JSON.stringify({ status_code: "FINISHED" }));
+    if (url.endsWith("/fixture-account/media_publish"))
+      return new Response(JSON.stringify({ id: "normal-story-remote-id" }));
+    throw new Error(`Unexpected fixture request: ${url}`);
+  }) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = previous.fetch;
+    if (previous.token === undefined) delete process.env.META_ACCESS_TOKEN;
+    else process.env.META_ACCESS_TOKEN = previous.token;
+    if (previous.account === undefined) delete process.env.META_INSTAGRAM_ACCOUNT_ID;
+    else process.env.META_INSTAGRAM_ACCOUNT_ID = previous.account;
+  });
+  const publisher = new MetaPublisher({
+    resolveAssets: async (value: any) => value,
+    validateAssets: async () => undefined,
+  } as any);
+  const manager = new ContentManager(new ContentStore(directory), {} as AiWriter, publisher);
+  const renderedUrl = "https://afterstage.ar/media/story-rendered-fixture.png";
+  const story = await manager.create({
+    title: "Story fixture",
+    type: "story",
+    channels: ["instagram"],
+    instagramCopy: "Story de prueba sintética.",
+    socialTemplateId: "historia-en-vivo:v1",
+    socialRenderedAt: "2026-12-31T13:43:27.350Z",
+    assets: [
+      {
+        id: "rendered-story",
+        url: renderedUrl,
+        localPath: "story-rendered-fixture.png",
+        mediaType: "image",
+        altText: "Imagen renderizada de fixture.",
+        credit: "Fixture",
+        photoRights: {
+          sourceUrl: "https://example.test/source",
+          evidenceUrl: "https://example.test/license",
+          creator: "Fixture",
+          license: "Fixture permission",
+          licenseVersion: "1",
+          licenseUrl: "https://example.test/license",
+          permissionType: "license_terms",
+          termsUrl: "https://example.test/license",
+          evidenceCheckedAt: "2026-12-31T13:43:27.350Z",
+          allowedUses: ["instagram", "adaptation", "commercial", "platform_sublicense"],
+          subjectContext: "Fixture image context.",
+          contextType: "illustrative_context",
+          documentaryPhotograph: true,
+          review: { status: "pending" },
+        },
+      },
+    ],
+  });
+  await manager.update(story.id, { status: "review" });
+  await manager.update(story.id, { status: "approved" });
+
+  const published = await manager.publish(story.id);
+  assert.equal(published.status, "published");
+  assert.equal(published.containerId, "normal-story-container");
+  assert.equal(published.remoteIds.instagram, "normal-story-remote-id");
+  assert.equal(calls[0]?.body.get("image_url"), renderedUrl);
+  assert.equal(calls[0]?.body.get("media_type"), "STORIES");
+  assert.equal(published.assets[0]?.photoRights?.review.status, "pending");
+  await assert.rejects(() => manager.publish(story.id), /ya publicó esta nota/i);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/fixture-account/media")).length, 1);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/fixture-account/media_publish")).length, 1);
 });
 
 test("programa reintento para errores transitorios", async (context) => {

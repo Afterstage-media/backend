@@ -5,7 +5,7 @@ import { analyzeInstagramGrowth, instagramObservationPriority } from "./instagra
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import path from "node:path";
 import { AiWriter, type GenerationKind } from "../infrastructure/integrations/ai.js";
-import { MetaPublisher } from "../infrastructure/integrations/meta.js";
+import { InstagramMediaValidationError, MetaPublisher } from "../infrastructure/integrations/meta.js";
 import { ContentStore, type ContentRepository } from "../infrastructure/persistence/content-store.js";
 import {
   contentInputSchema,
@@ -2162,6 +2162,7 @@ export class ContentManager {
       const retryable =
         !outcomeUnsafe &&
         !hasAdminDecision &&
+        !(error instanceof InstagramMediaValidationError) &&
         !/(token|permiso|permission|formato|content-type|no existe|fuera de MEDIA_ROOT)/i.test(safeMessage) &&
         attempts < 5;
       const retryAt = retryable

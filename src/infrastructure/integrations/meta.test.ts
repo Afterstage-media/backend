@@ -263,6 +263,63 @@ test("envía todos los medios del carrusel por orden de asset y crea el contened
   }
 });
 
+test("envía a Meta la imagen pública única de una Story renderizada aunque su alt text no tenga marcador de plantilla", async () => {
+  const previous = {
+    token: process.env.META_ACCESS_TOKEN,
+    account: process.env.META_INSTAGRAM_ACCOUNT_ID,
+    fetch: globalThis.fetch,
+  };
+  process.env.META_ACCESS_TOKEN = "fixture-token";
+  process.env.META_INSTAGRAM_ACCOUNT_ID = "fixture-account";
+  const calls: Array<{ url: string; body: URLSearchParams }> = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    calls.push({ url, body });
+    if (url.endsWith("/fixture-account/media")) return new Response(JSON.stringify({ id: "story-container" }));
+    if (url.includes("/story-container?fields=status_code"))
+      return new Response(JSON.stringify({ status_code: "FINISHED" }));
+    if (url.endsWith("/fixture-account/media_publish")) return new Response(JSON.stringify({ id: "story-published" }));
+    throw new Error(`Unexpected fixture request: ${url}`);
+  }) as typeof fetch;
+  const renderedUrl = "https://afterstage.ar/media/story-rendered-fixture.png";
+  const story = item({
+    id: "story-fixture",
+    type: "story",
+    socialTemplateId: "historia-en-vivo:v1",
+    socialRenderedAt: "2026-12-31T13:43:27.350Z",
+    assets: [
+      {
+        id: "rendered-story",
+        url: renderedUrl,
+        localPath: "story-rendered-fixture.png",
+        mediaType: "image",
+        altText: "Vista de referencia del recinto; no es una foto del evento.",
+        credit: "Crédito de fixture",
+        photoRights: { review: { status: "pending" } },
+      },
+    ],
+  });
+  const publisher = new MetaPublisher({
+    resolveAssets: async (value: any) => value,
+    validateAssets: async () => undefined,
+  } as any);
+  try {
+    const result = await publisher.publish(story, false);
+    assert.equal(result.instagram, "story-published");
+    assert.equal(result.containerId, "story-container");
+    assert.equal(calls[0]?.body.get("image_url"), renderedUrl);
+    assert.equal(calls[0]?.body.get("media_type"), "STORIES");
+    assert.equal(story.assets[0]?.photoRights?.review.status, "pending");
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.token === undefined) delete process.env.META_ACCESS_TOKEN;
+    else process.env.META_ACCESS_TOKEN = previous.token;
+    if (previous.account === undefined) delete process.env.META_INSTAGRAM_ACCOUNT_ID;
+    else process.env.META_INSTAGRAM_ACCOUNT_ID = previous.account;
+  }
+});
+
 test("publica solo en el sitio sin exigir credenciales de Meta", async () => {
   const oldToken = process.env.META_ACCESS_TOKEN;
   delete process.env.META_ACCESS_TOKEN;
