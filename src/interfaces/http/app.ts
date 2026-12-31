@@ -2162,9 +2162,29 @@ export const createApp = async (
     },
   );
   app.put("/api/social-editorial-standards", requireRole("admin", "editor"), async (request, response) => {
-    const standards = socialEditorialStandardsSchema.parse(request.body);
+    const body = z
+      .object({
+        standards: socialEditorialStandardsSchema,
+        expectedRevision: z.number().int().nonnegative().optional(),
+      })
+      .or(socialEditorialStandardsSchema)
+      .parse(request.body);
+    const standards = "standards" in body ? body.standards : body;
+    const expectedRevision = "standards" in body ? body.expectedRevision : undefined;
     const actor = (request as typeof request & { actor?: Actor }).actor;
-    response.json(await templateStore.updateEditorialStandards(standards, actor?.id ?? "http"));
+    try {
+      response.json(await templateStore.updateEditorialStandards(standards, actor?.id ?? "http", expectedRevision));
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("EDITORIAL_STANDARDS_CONFLICT:")) {
+        response.status(409).json({
+          code: "EDITORIAL_STANDARDS_CONFLICT",
+          error: "Los estándares cambiaron desde que abriste esta edición.",
+          currentRevision: Number(error.message.split(":")[1]),
+        });
+        return;
+      }
+      throw error;
+    }
   });
   app.get("/api/social-series", requireRole("admin", "editor"), async (_request, response) => {
     const series = await seriesStore.list();

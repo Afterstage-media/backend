@@ -341,7 +341,21 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
     );
   });
 
-  const result = await new AiNewsManager(store).createCopy(
+  const syntheticStandard = "ESTÁNDAR SINTÉTICO: describí este dato como prueba editorial";
+  const result = await new AiNewsManager(store, undefined, {
+    getEditorialStandards: async () => ({
+      standards: {
+        purpose: syntheticStandard,
+        accuracy: ["Prueba de precisión"],
+        writing: ["Prueba de redacción"],
+        images: ["Prueba visual"],
+        finalCheck: ["Prueba final"],
+      },
+      revision: 7,
+      updatedAt: "2026-12-31T00:00:00.000Z",
+      updatedBy: "synthetic-test",
+    }),
+  }).createCopy(
     {
       title: "La Premiere Ceremony de los Grammy 2027 llegará a Disney+",
       summary: "La ceremonia previa se transmitirá en vivo y en exclusiva.",
@@ -358,6 +372,11 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
   assert.equal(requestData?.data.sourceItems[0]?.url, item.url);
   assert.match(systemPrompt, /español rioplatense natural/);
   assert.match(systemPrompt, /No agregues preguntas genéricas/);
+  assert.match(systemPrompt, /ESTÁNDAR EDITORIAL GLOBAL DE PUBLICACIÓN/);
+  assert.match(systemPrompt, /ESTÁNDAR SINTÉTICO: describí este dato como prueba editorial/);
+  assert.match(systemPrompt, /Revisión efectiva de estándares: 7/);
+  assert.match(systemPrompt, /Prueba de precisión/);
+  assert.equal(result.publicationStandardsRevision, 7);
   assert.match(userPrompt, /No inventes URL/);
   assert.equal(result.imageRecommendation.kind, "brand_graphic");
   assert.equal(result.imageRecommendation.sourceUrl, null);

@@ -160,6 +160,7 @@ export type SocialTemplateRepository = {
   updateEditorialStandards(
     standards: SocialEditorialStandards,
     actorId: string,
+    expectedRevision?: number,
   ): Promise<SocialEditorialStandardsRecord>;
   list(filters?: { section?: string; type?: string; status?: string; channel?: string }): Promise<SocialTemplate[]>;
   get(id: string): Promise<SocialTemplate | undefined>;

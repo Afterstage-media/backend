@@ -1426,7 +1426,7 @@ export const createManagers = async () => {
     instagramConnections: persistence?.instagramConnections,
     editorialVoice: persistence?.editorialVoice,
     mail: persistence?.mail,
-    aiNews: persistence ? new AiNewsManager(persistence.aiNews) : undefined,
+    aiNews: persistence ? new AiNewsManager(persistence.aiNews, undefined, persistence.socialTemplates) : undefined,
     bugReports: persistence ? new BugReportManager(persistence.bugReports) : undefined,
   };
 };

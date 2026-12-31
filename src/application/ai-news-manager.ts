@@ -14,6 +14,8 @@ import { aiAnalysisSchema, aiCopySchema, aiWeeklyDigestSchema } from "../domain/
 import { GeminiClient } from "../infrastructure/integrations/gemini.js";
 import type { EditorialPressImage } from "../infrastructure/integrations/editorial-press-image.js";
 import { discoverEditorialPressVisual } from "./editorial-press-images.js";
+import { formatSocialEditorialStandards } from "../domain/content/social-editorial-standards.js";
+import type { SocialTemplateRepository } from "../domain/content/social-template.js";
 import type { EditorialAutomationRun } from "./editorial-scheduler.js";
 
 export const aiNewsEditorialGuidance = [
@@ -364,7 +366,17 @@ export class AiNewsManager {
   constructor(
     private readonly store: AiNewsStore,
     private readonly gemini = new GeminiClient(),
+    private readonly socialTemplates?: Pick<SocialTemplateRepository, "getEditorialStandards">,
   ) {}
+  private async publicationStandards() {
+    const record = this.socialTemplates ? await this.socialTemplates.getEditorialStandards() : undefined;
+    return {
+      revision: record?.revision ?? 0,
+      prompt: record
+        ? `Revisión efectiva de estándares: ${record.revision}.\n${formatSocialEditorialStandards(record.standards)}`
+        : "",
+    };
+  }
   discoverPressVisual(items: ScrapedItem[], title: string) {
     return discoverEditorialPressVisual(items, title);
   }
@@ -1069,12 +1081,14 @@ export class AiNewsManager {
     );
     if (!ids.length || sourceItems.length !== ids.length)
       throw new Error("No se encontraron todas las fuentes de esta noticia");
-    return this.gemini.generate({
+    const publicationStandards = await this.publicationStandards();
+    const copy = await this.gemini.generate({
       task: `Creá un borrador de nota web y copy listo para Instagram en formato ${format}. La nota debe explicar la noticia con contexto, atribuirla y tener entre 2 y 5 párrafos breves si el material alcanza. El caption debe ser breve (2 o 3 párrafos), aportar un dato concreto y práctico cuando esté verificado, y no repetir literalmente el arte. Para stories, armá una secuencia breve y progresiva. Recomendá source_image solo si la fuente incluye una fotografía editorial literal y verificable; en cualquier otro caso recomendá brand_graphic, que se renderiza como placa tipográfica editorial con hechos confirmados. Nunca generes, solicites ni uses una fotografía sintética como documental. Si la noticia no admite un visual responsable, elegí no_image. No inventes URL: sourceUrl solo puede ser la URL literal de imagen provista por la fuente; en otro caso null. Incluí artículo, instagramPost, stories, hashtags e imageRecommendation en el JSON.`,
       data: { analysis: validatedAnalysis, sourceItems },
       schema: aiCopySchema,
-      instructions: [aiNewsEditorialGuidance, instructions].filter(Boolean).join(" "),
+      instructions: [aiNewsEditorialGuidance, publicationStandards.prompt, instructions].filter(Boolean).join("\n\n"),
     });
+    return { ...copy, publicationStandardsRevision: publicationStandards.revision };
   }
   async prepareSelectedFeedDraft(query: string, itemIds: string[], instructions = "") {
     const ids = [...new Set(itemIds)];
@@ -1085,6 +1099,7 @@ export class AiNewsManager {
       throw new Error("Esta selección solo tiene titulares: agregá un enlace con datos concretos antes de redactar");
     const { sourceLabel, sources } = summarizeEditorialSources(items);
     if (!sources) throw new Error("La selección no tiene un enlace verificable que se pueda guardar");
+    const publicationStandards = await this.publicationStandards();
     const copy = await this.createPackageFromItems(
       query,
       items.map((item) => item.id),
@@ -1116,6 +1131,7 @@ export class AiNewsManager {
       sourceLabel,
       tags: ["música", "novedades"],
       carouselSlides: copy.carouselSlides,
+      publicationStandardsRevision: copy.publicationStandardsRevision ?? publicationStandards.revision,
       ...(await this.discoverPressVisual(items, copy.articleTitle)),
     };
   }
@@ -1135,11 +1151,13 @@ export class AiNewsManager {
       }),
     );
     if (sourceItems.length !== ids.length) throw new Error("No están disponibles todas las fuentes de esta noticia");
-    return this.gemini.generate({
+    const publicationStandards = await this.publicationStandards();
+    const copy = await this.gemini.generate({
       task: "Creá un paquete editorial completo basado únicamente en las fuentes enviadas: título, bajada y nota web de 2–5 párrafos breves con atribución; copy de Instagram de 2–3 párrafos que complemente la nota; secuencia de hasta 3 historias; y entre 3 y 5 hashtags específicos. Sumá carouselSlides con 2 a 4 láminas de contexto: cada una con título corto y un dato verificado distinto (fechas/sede/entradas/contexto), sin repetir la portada ni inventar datos. Fusioná fuentes que informan el mismo hecho sin repetir texto. Separá lo no confirmado dentro del artículo con atribución prudente o excluilo; nunca completes huecos con conocimiento propio. Las fuentes no contienen archivos de imagen: imageRecommendation debe ser brand_graphic o no_image y sourceUrl null. No sugieras ni generes una foto ni una ilustración para presentarla como foto documental.",
       data: { query, sourceItems },
       schema: aiCopySchema,
-      instructions: [aiNewsEditorialGuidance, instructions].filter(Boolean).join(" "),
+      instructions: [aiNewsEditorialGuidance, publicationStandards.prompt, instructions].filter(Boolean).join("\n\n"),
     });
+    return { ...copy, publicationStandardsRevision: publicationStandards.revision };
   }
 }

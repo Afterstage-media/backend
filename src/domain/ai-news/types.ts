@@ -74,6 +74,7 @@ export const aiCopySchema = z.object({
     altText: z.string().max(300),
     sourceUrl: z.string().url().nullable(),
   }),
+  publicationStandardsRevision: z.number().int().nonnegative().optional(),
 });
 
 export type NewsSource = z.infer<typeof newsSourceSchema> & { id: string; createdAt: string; updatedAt: string };
