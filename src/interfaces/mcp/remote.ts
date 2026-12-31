@@ -951,6 +951,7 @@ export const createRemoteMcpServer = (
           partCount: z.number(),
           expiresAt: z.number(),
           uploadUrlTemplate: z.string(),
+          partUploadMode: z.enum(["gateway", "presigned"]).optional(),
           reused: z.boolean().optional(),
         }),
         annotations: { destructiveHint: false, idempotentHint: true },
@@ -980,6 +981,7 @@ export const createRemoteMcpServer = (
           partCount: z.number(),
           expiresAt: z.number(),
           uploadUrlTemplate: z.string(),
+          partUploadMode: z.enum(["gateway", "presigned"]).optional(),
           status: z.string(),
           parts: z.array(
             z.object({
@@ -1000,6 +1002,30 @@ export const createRemoteMcpServer = (
       },
     );
     registerTool(
+      "firmar_parte_carga_multipart_media",
+      {
+        title: "Firmar una parte de carga multipart",
+        description:
+          "Devuelve una URL de vida corta para una parte de una carga propia, ligada a su tamaño y SHA-256; no expone credenciales S3.",
+        inputSchema: {
+          assetId: z.string().uuid(),
+          partNumber: z.number().int().min(1).max(10_000),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+        },
+        outputSchema: z.object({
+          url: z.string().url(),
+          headers: z.record(z.string(), z.string()),
+          expiresAt: z.number(),
+        }),
+        annotations: { destructiveHint: false, idempotentHint: true },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      },
+      async ({ assetId, partNumber, sha256 }, extra) => {
+        const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+        return textResult(await media.presignMultipartPart(assetId, actor.userId, partNumber, sha256));
+      },
+    );
+    registerTool(
       "completar_carga_multipart_media",
       {
         title: "Completar y analizar medio",
@@ -1009,7 +1035,7 @@ export const createRemoteMcpServer = (
         outputSchema: z.object({
           id: z.string(),
           mediaAssetId: z.string(),
-          storage: z.literal("r2"),
+          storage: z.enum(["r2", "s3"]),
           key: z.string(),
           url: z.string(),
           mediaType: z.enum(["image", "video"]),
