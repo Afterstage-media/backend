@@ -29,6 +29,14 @@ export class InstagramDeleteError extends Error {
   }
 }
 
+/** A request is invalid before it reaches Meta and cannot become valid by retrying. */
+export class InstagramMediaValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InstagramMediaValidationError";
+  }
+}
+
 const instagramCaption = (item: ContentItem): string => {
   if (item.instagramCopy.trim()) return item.instagramCopy;
   const completeNote = [item.title, item.summary, item.body].filter(Boolean).join("\n\n");
@@ -295,21 +303,26 @@ export class MetaPublisher {
     onInstagramPublishAttempt?: () => Promise<void>,
     onInstagramPublished?: (mediaId: string) => Promise<void>,
   ): Promise<MetaResult> {
-    const publication = item.socialTemplateId
-      ? { ...item, assets: item.assets.filter((asset) => asset.altText.startsWith("[Plantilla:")) }
-      : item;
+    // A rendered story is already a single flattened image. Its useful alt text
+    // describes the photograph, so it does not carry the carousel-only
+    // `[Plantilla:...]` marker used to distinguish rendered carousel slides from
+    // source photos. Filtering it here silently erased the only Story asset.
+    const publication =
+      item.socialTemplateId && item.type !== "story"
+        ? { ...item, assets: item.assets.filter((asset) => asset.altText.startsWith("[Plantilla:")) }
+        : item;
     if (publication.channels.includes("instagram") && !publication.assets.length) {
-      throw new Error("Instagram requiere al menos una imagen con URL pública");
+      throw new InstagramMediaValidationError("Instagram requiere al menos una imagen con URL pública");
     }
     if (publication.channels.includes("instagram") && publication.type === "story" && publication.assets.length !== 1) {
-      throw new Error("Las Stories de Instagram requieren un único medio");
+      throw new InstagramMediaValidationError("Las Stories de Instagram requieren un único medio");
     }
     if (
       publication.channels.includes("instagram") &&
       publication.type === "reel" &&
       (publication.assets.length !== 1 || publication.assets[0]?.mediaType !== "video")
     ) {
-      throw new Error("Los Reels de Instagram requieren un único video");
+      throw new InstagramMediaValidationError("Los Reels de Instagram requieren un único video");
     }
     if (dryRun) {
       return Object.fromEntries(
@@ -372,14 +385,14 @@ export class MetaPublisher {
       };
     }
     const assets = item.assets;
-    if (!assets.length) throw new Error("Instagram requiere al menos un medio con URL pública");
+    if (!assets.length) throw new InstagramMediaValidationError("Instagram requiere al menos un medio con URL pública");
     const videos = assets.filter((asset) => asset.mediaType === "video");
     const images = assets.filter((asset) => asset.mediaType !== "video").map((asset) => asset.url);
 
     let creationId: string;
     if (videos.length) {
       if (assets.length !== 1 || !videos[0]?.url)
-        throw new Error("Los Reels y videos requieren un único archivo de video");
+        throw new InstagramMediaValidationError("Los Reels y videos requieren un único archivo de video");
       const container = await graphPost(
         `${accountId}/media`,
         {
