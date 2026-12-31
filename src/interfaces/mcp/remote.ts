@@ -62,6 +62,12 @@ import {
 } from "../../domain/content/social-series.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
+import {
+  createWeeklyMusicAgenda,
+  parseMusicSourceDomains,
+  parseMusicZones,
+} from "../../application/weekly-music-agenda.js";
+import { EventsFeed } from "../../infrastructure/integrations/events-feed.js";
 import { MailboxManager } from "../../application/mailbox-manager.js";
 import type { MailRepository } from "../../infrastructure/persistence/mail-store.js";
 import { mailRouteInputSchema, mailRoutePatchSchema } from "../../domain/mail/routing.js";
@@ -426,6 +432,7 @@ const mailThreadOutputSchema = z.object({
 const readNotesRoles = ["admin", "editor", "press", "auditor"] as const;
 const writeNotesRoles = ["admin", "editor"] as const;
 const readAgendaRoles = ["admin", "press", "auditor"] as const;
+const readWeeklyAgendaRoles = ["admin", "editor", "press", "auditor"] as const;
 const readDirectoryRoles = ["admin", "editor", "press", "directory", "auditor"] as const;
 const writeDirectoryRoles = ["admin", "editor", "press", "directory"] as const;
 const readReplacementsRoles = ["admin", "press", "auditor"] as const;
@@ -475,6 +482,7 @@ export const createRemoteMcpServer = (
   verifiedAuth?: { scopes: string[]; extra?: Record<string, unknown> },
   media?: MediaAssetService,
   editorialCatalogStore?: EditorialCatalogRepository,
+  eventsFeed: Pick<EventsFeed, "list"> = new EventsFeed(),
 ) => {
   const server = new McpServer({
     name: "afterstage-notes",
@@ -1901,6 +1909,35 @@ export const createRemoteMcpServer = (
         total: candidates.length,
         limit,
       });
+    },
+  );
+
+  registerTool(
+    "seleccion_semanal_agenda",
+    {
+      title: "Selección semanal de agenda musical",
+      description:
+        "Genera una selección útil de eventos próximos verificados, agrupada por zona y con fuentes, vigencia, deduplicación y candidatos visuales trazables. No publica contenido.",
+      inputSchema: {
+        zone: z.string().max(120).optional(),
+        days: z.number().int().min(1).max(14).default(7),
+        limit: z.number().int().min(1).max(30).default(12),
+      },
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }] },
+    },
+    async ({ zone, days, limit }, extra) => {
+      authFromExtra(extra, "agenda:read", readWeeklyAgendaRoles);
+      const [snapshot, external] = await Promise.all([press.snapshot(), eventsFeed.list()]);
+      return textResult(
+        createWeeklyMusicAgenda([...snapshot.events, ...external], {
+          zone,
+          days,
+          limit,
+          sourceDomains: parseMusicSourceDomains(),
+          zones: parseMusicZones(),
+        }),
+      );
     },
   );
 
@@ -3917,6 +3954,7 @@ export const mountRemoteMcp = (
   bugReports?: BugReportManager,
   media?: MediaAssetService,
   editorialCatalogStore?: EditorialCatalogRepository,
+  eventsFeed: Pick<EventsFeed, "list"> = new EventsFeed(),
 ) => {
   const resourceUrl = new URL("/mcp", publicUrl);
   const provider = new McpOAuthProvider({ store, users, resourceUrl, issuerUrl: publicUrl });
@@ -4088,6 +4126,7 @@ export const mountRemoteMcp = (
         request.auth,
         media,
         editorialCatalogStore,
+        eventsFeed,
       );
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);

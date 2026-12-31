@@ -34,6 +34,11 @@ import { socialEditorialStandardsSchema } from "../../domain/content/social-edit
 import { IdempotentOperationError, PressManager } from "../../application/press-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { EventsFeed } from "../../infrastructure/integrations/events-feed.js";
+import {
+  createWeeklyMusicAgenda,
+  parseMusicSourceDomains,
+  parseMusicZones,
+} from "../../application/weekly-music-agenda.js";
 import { eventScheduleExpired } from "../../domain/press/event-schedule.js";
 import {
   audit,
@@ -615,6 +620,7 @@ export const createApp = async (
         bugReports,
         media,
         editorialCatalogStore,
+        eventsFeed,
       );
   }
   app.use(
@@ -1150,7 +1156,7 @@ export const createApp = async (
     const local = snapshot.events.filter(
       (event) => !isDemoEvent(event) && event.status === "planned" && !eventScheduleExpired(event, now),
     );
-    const external = (await eventsFeed.list()).filter((event) => !isDemoEvent(event));
+    const external = (await eventsFeed.list()).filter((event) => !isDemoEvent(event) && event.status === "planned");
     const location = distanceQuery.safeParse({
       lat: _request.query.lat,
       lng: _request.query.lng,
@@ -1172,6 +1178,22 @@ export const createApp = async (
       .sort((a, b) => (a.startsAt ?? "9999").localeCompare(b.startsAt ?? "9999"));
     response.json(events.slice(0, parsePublicLimit(_request.query.limit)));
   });
+  app.get("/api/public/agenda/weekly", async (request, response) => {
+    const days = Number(request.query.days ?? 7);
+    if (!Number.isInteger(days) || days < 1 || days > 14)
+      return response.status(400).json({ error: "El rango debe ser de 1 a 14 días" });
+    const snapshot = await press.snapshot();
+    const editorial = snapshot.events.filter((event) => !isDemoEvent(event));
+    const external = (await eventsFeed.list()).filter((event) => !isDemoEvent(event));
+    response.json(
+      createWeeklyMusicAgenda([...editorial, ...external], {
+        days,
+        zone: typeof request.query.zone === "string" ? request.query.zone : undefined,
+        sourceDomains: parseMusicSourceDomains(),
+        zones: parseMusicZones(),
+      }),
+    );
+  });
   app.get("/api/public/events/:id", async (request, response) => {
     const snapshot = await press.snapshot();
     const local = snapshot.events.find((event) => event.id === request.params.id && !isDemoEvent(event));
@@ -1179,7 +1201,9 @@ export const createApp = async (
       response.json(local);
       return;
     }
-    const external = (await eventsFeed.list()).find((event) => event.id === request.params.id && !isDemoEvent(event));
+    const external = (await eventsFeed.list()).find(
+      (event) => event.id === request.params.id && !isDemoEvent(event) && event.status === "planned",
+    );
     if (!external) {
       response.status(404).json({ error: "Evento no encontrado" });
       return;
