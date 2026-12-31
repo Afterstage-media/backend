@@ -1743,6 +1743,7 @@ export const createRemoteMcpServer = (
         city: z.string().trim().min(1).max(120).optional(),
         audienceAge: z.string().trim().min(1).max(80).optional(),
         dayType: z.enum(["normal", "extra"]).optional(),
+        placement: z.enum(["feed", "story"]).optional(),
       },
       outputSchema: z.object({
         asOf: z.string(),
@@ -1751,6 +1752,7 @@ export const createRemoteMcpServer = (
         items: z.array(z.unknown()),
         aggregates: z.array(z.unknown()),
         cohorts: z.array(z.unknown()),
+        editorialReview: z.record(z.string(), z.unknown()),
         followers: z.record(z.string(), z.unknown()),
       }),
       annotations: { readOnlyHint: true },
@@ -1758,7 +1760,7 @@ export const createRemoteMcpServer = (
         securitySchemes: [{ type: "oauth2", scopes: ["instagram:metrics"] }],
       },
     },
-    async ({ days, limit, pillar, topic, format, city, audienceAge, dayType }, extra) => {
+    async ({ days, limit, pillar, topic, format, city, audienceAge, dayType, placement }, extra) => {
       const actor = authFromExtra(extra, "instagram:metrics");
       if (
         !actor.roles.includes("admin") &&
@@ -1767,7 +1769,7 @@ export const createRemoteMcpServer = (
       )
         throw new Error("Se requiere permiso de métricas de Instagram");
       return textResult(
-        await manager.instagramGrowth({ days, limit, pillar, topic, format, city, audienceAge, dayType }),
+        await manager.instagramGrowth({ days, limit, pillar, topic, format, city, audienceAge, dayType, placement }),
       );
     },
   );

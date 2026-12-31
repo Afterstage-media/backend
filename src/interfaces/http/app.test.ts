@@ -678,6 +678,20 @@ test("expone y protege las métricas de Instagram", async (context) => {
     const data = await summary.json();
     assert.equal(data.posts, 0);
     assert.equal(data.totals.reach, 0);
+    const growth = await fetch(`${base}/api/metrics/instagram/growth?days=7&placement=story&dayType=extra`, {
+      headers: { Authorization: `Bearer ${testTokens.admin}` },
+    });
+    assert.equal(growth.status, 200);
+    const growthData = await growth.json();
+    assert.equal(growthData.editorialReview.coveragePercent, null);
+    assert.equal(
+      (
+        await fetch(`${base}/api/metrics/instagram/growth?placement=timeline`, {
+          headers: { Authorization: `Bearer ${testTokens.admin}` },
+        })
+      ).status,
+      400,
+    );
     assert.equal(
       (
         await fetch(`${base}/api/content/${item.id}/metrics/instagram`, {

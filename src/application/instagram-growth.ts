@@ -4,6 +4,7 @@ import type {
   InstagramMetricObservation,
   InstagramMetrics,
 } from "../domain/content/types.js";
+import { publicationRevisionFor } from "../domain/content/publication-events.js";
 
 export const metricKeys = [
   "reach",
@@ -23,6 +24,47 @@ const slots = [
   { label: "7d", target: 168 * hour, tolerance: 24 * hour },
 ] as const;
 type Slot = (typeof slots)[number]["label"];
+type Placement = "feed" | "story";
+const editorialReviewCandidate = (item: ContentItem) =>
+  /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?)$/.test(
+    item.idempotencyKey ?? "",
+  );
+const placementFor = (item: Pick<ContentItem, "type">): Placement => (item.type === "story" ? "story" : "feed");
+const dayTypeFor = (item: ContentItem) =>
+  item.editorialMetadata?.dayType ?? (item.instagramDailyExtraReason ? "extra" : undefined);
+const editorialDimension = (item: ContentItem, dimension: string) => {
+  if (dimension === "format") return item.type;
+  if (dimension === "placement") return placementFor(item);
+  if (dimension === "dayType") return dayTypeFor(item);
+  return item.editorialMetadata?.[dimension as keyof NonNullable<ContentItem["editorialMetadata"]>];
+};
+const reviewObservation = (item: ContentItem) => {
+  const review = item.editorialAiReview;
+  if (!review) return null;
+  const readyEvent = (item.publicationEvents ?? []).find(
+    (event) => event.name === "publication.ready_for_review" && event.revision === review.revision,
+  );
+  const readyTime = readyEvent ? Date.parse(readyEvent.createdAt) : Number.NaN;
+  const reviewedTime = Date.parse(review.reviewedAt);
+  const currentRevision = publicationRevisionFor(item);
+  return {
+    decision: review.decision,
+    reason: review.reason,
+    reviewedAt: review.reviewedAt,
+    revision: review.revision,
+    isCurrent: currentRevision === review.revision,
+    readyAt: readyEvent?.createdAt ?? null,
+    latencyMs:
+      Number.isFinite(readyTime) && Number.isFinite(reviewedTime) && reviewedTime >= readyTime
+        ? reviewedTime - readyTime
+        : null,
+    readyRevisionCount: (item.publicationEvents ?? []).filter((event) => event.name === "publication.ready_for_review")
+      .length,
+    readyRevisionEventsAfterDecision: (item.publicationEvents ?? []).filter(
+      (event) => event.name === "publication.ready_for_review" && Date.parse(event.createdAt) > reviewedTime,
+    ).length,
+  };
+};
 
 const ageOf = (observation: InstagramMetricObservation) =>
   Date.parse(observation.metrics.fetchedAt) - Date.parse(observation.publishedAt);
@@ -96,6 +138,7 @@ export function analyzeInstagramGrowth(
     city?: string;
     audienceAge?: string;
     dayType?: "normal" | "extra";
+    placement?: Placement;
   },
   now = Date.now(),
 ) {
@@ -111,7 +154,8 @@ export function analyzeInstagramGrowth(
         (!options.format || item.type === options.format) &&
         (!options.city || item.editorialMetadata?.city === options.city) &&
         (!options.audienceAge || item.editorialMetadata?.audienceAge === options.audienceAge) &&
-        (!options.dayType || item.editorialMetadata?.dayType === options.dayType) &&
+        (!options.dayType || dayTypeFor(item) === options.dayType) &&
+        (!options.placement || placementFor(item) === options.placement) &&
         Date.parse(item.instagramMediaPublishedAt ?? item.publishedAt) >= since &&
         Date.parse(item.instagramMediaPublishedAt ?? item.publishedAt) <= now,
     )
@@ -141,9 +185,14 @@ export function analyzeInstagramGrowth(
       id: item.id,
       title: item.title,
       format: item.type,
+      placement: placementFor(item),
+      dayType: dayTypeFor(item) ?? null,
+      candidateId: item.editorialMetadata?.candidateId ?? null,
+      remoteMediaId: item.remoteIds.instagram ?? null,
       publishedAt: item.instagramMediaPublishedAt ?? item.publishedAt,
       publicationState: item.instagramRemoval?.status === "removed" ? "retired" : "valid",
       editorial: item.editorialMetadata ?? null,
+      editorialReview: reviewObservation(item),
       latest:
         item.instagramMetrics &&
         observations.some((entry) => entry.metrics.fetchedAt === item.instagramMetrics?.fetchedAt)
@@ -195,8 +244,15 @@ export function analyzeInstagramGrowth(
   const cohortGroups = new Map<string, { key: Record<string, string>; items: typeof items }>();
   for (const item of items) {
     if (item.publicationState !== "valid") continue;
-    for (const dimension of ["pillar", "topic", "format", "city", "audienceAge", "dayType"] as const) {
-      const value = dimension === "format" ? item.format : item.editorial?.[dimension];
+    for (const dimension of ["pillar", "topic", "format", "placement", "city", "audienceAge", "dayType"] as const) {
+      const value =
+        dimension === "format"
+          ? item.format
+          : dimension === "placement"
+            ? item.placement
+            : dimension === "dayType"
+              ? item.dayType
+              : item.editorial?.[dimension];
       if (!value) continue;
       const key = JSON.stringify({ dimension, value });
       const group = cohortGroups.get(key) ?? { key: { [dimension]: value }, items: [] };
@@ -236,6 +292,90 @@ export function analyzeInstagramGrowth(
       };
     }),
   }));
+  const reviewItems = contents
+    .filter((item) => editorialReviewCandidate(item))
+    .filter((item) => {
+      const inWindow = (timestamp: string) => {
+        const value = Date.parse(timestamp);
+        return Number.isFinite(value) && value >= since && value <= now;
+      };
+      return (
+        (item.publicationEvents ?? []).some(
+          (event) => event.name === "publication.ready_for_review" && inWindow(event.createdAt),
+        ) || (item.editorialAiReview ? inWindow(item.editorialAiReview.reviewedAt) : false)
+      );
+    });
+  const reviewRows = reviewItems.map((item) => ({ item, review: reviewObservation(item) }));
+  const latestReviews = reviewRows.flatMap(({ review }) => (review ? [review] : []));
+  const currentReviews = latestReviews.filter((review) => review.isCurrent);
+  const reviewLatency = currentReviews.flatMap((review) => (review.latencyMs === null ? [] : [review.latencyMs]));
+  const reviewReasons = [...new Set(latestReviews.map((review) => `${review.decision}\u0000${review.reason}`))].map(
+    (key) => {
+      const [decision, reason] = key.split("\u0000");
+      return {
+        decision,
+        reason,
+        samples: latestReviews.filter((review) => review.decision === decision && review.reason === reason).length,
+        currentSamples: currentReviews.filter((review) => review.decision === decision && review.reason === reason)
+          .length,
+      };
+    },
+  );
+  const reviewCohortMap = new Map<string, { key: Record<string, string>; rows: typeof reviewRows }>();
+  for (const row of reviewRows) {
+    for (const dimension of ["pillar", "format", "placement", "dayType"] as const) {
+      const value = editorialDimension(row.item, dimension);
+      if (!value) continue;
+      const groupKey = JSON.stringify({ dimension, value });
+      const group = reviewCohortMap.get(groupKey) ?? { key: { [dimension]: value }, rows: [] };
+      group.rows.push(row);
+      reviewCohortMap.set(groupKey, group);
+    }
+  }
+  const reviewCohorts = [...reviewCohortMap.values()].map(({ key, rows }) => {
+    const reviews = rows.flatMap(({ review }) => (review?.isCurrent ? [review] : []));
+    const latestDecisionCount = rows.filter(({ review }) => review !== null).length;
+    const latencies = reviews.flatMap((review) => (review.latencyMs === null ? [] : [review.latencyMs]));
+    return {
+      ...key,
+      eligible: rows.length,
+      reviewed: reviews.length,
+      latestDecisionCount,
+      staleReviews: latestDecisionCount - reviews.length,
+      coveragePercent: rows.length ? (reviews.length / rows.length) * 100 : null,
+      accepted: reviews.filter((review) => review.decision === "accepted").length,
+      rejected: reviews.filter((review) => review.decision === "rejected").length,
+      latencySamples: latencies.length,
+      medianLatencyMs: median(latencies),
+    };
+  });
+  const editorialReview = {
+    source: "editorialAiReview + publication.ready_for_review",
+    scope: "daily_editorial_idempotency_keys",
+    historyCompleteness: "latest_decision_only",
+    eligible: reviewRows.length,
+    reviewed: currentReviews.length,
+    latestDecisionCount: latestReviews.length,
+    staleReviews: latestReviews.length - currentReviews.length,
+    coveragePercent: reviewRows.length ? (currentReviews.length / reviewRows.length) * 100 : null,
+    accepted: currentReviews.filter((review) => review.decision === "accepted").length,
+    rejected: currentReviews.filter((review) => review.decision === "rejected").length,
+    latencySamples: reviewLatency.length,
+    medianLatencyMs: median(reviewLatency),
+    reasons: reviewReasons,
+    cohorts: reviewCohorts,
+    readyRevisionEventsAfterDecision: currentReviews.reduce(
+      (total, review) => total + review.readyRevisionEventsAfterDecision,
+      0,
+    ),
+    unavailableHistoricalCounts: {
+      priorRejections: null,
+      regenerations: null,
+      corrections: null,
+      explanation:
+        "El almacenamiento conserva la última revisión por pieza; los eventos disponibles no clasifican cambios posteriores.",
+    },
+  };
   const latestAccount = accounts
     .filter((entry) => Date.parse(entry.fetchedAt) <= now)
     .sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt))[0];
@@ -265,6 +405,7 @@ export function analyzeInstagramGrowth(
     items: items.slice(0, options.limit),
     aggregates,
     cohorts,
+    editorialReview,
     followers: { count: fresh?.followers ?? null, fetchedAt: fresh?.fetchedAt ?? null, changes: followerChanges },
   };
 }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { ContentItem, InstagramMetrics } from "../domain/content/types.js";
+import { publicationRevisionFor } from "../domain/content/publication-events.js";
 import { analyzeInstagramGrowth, nextInstagramObservationDue } from "./instagram-growth.js";
 
 const hour = 3_600_000;
@@ -140,4 +141,83 @@ test("construye cohortes editoriales sintéticas sin convertir métricas ausente
   assert.equal(day.sharesPer100Reach.medianPer100Reach, 5);
   assert.equal(day.savesPer100Reach.n, 1);
   assert.equal(day.savesPer100Reach.medianPer100Reach, 4);
+});
+
+test("enlaza candidato, reviewer, publicación remota y cohorte story/feed con fixtures", () => {
+  const reviewed = item("reviewed-story", 24, "story");
+  reviewed.idempotencyKey = "daily-news-story:2026-12-20:slot-1";
+  reviewed.channels = ["instagram"];
+  reviewed.createdAt = date(now - 26 * hour);
+  reviewed.editorialMetadata = {
+    candidateId: "candidate-fixture",
+    pillar: "actualidad",
+    topic: "Fixture tema",
+    dayType: "normal",
+  };
+  reviewed.socialTemplateId = "template-fixture";
+  reviewed.socialTemplateVersion = 1;
+  reviewed.socialRenderedAt = date(now - 26 * hour);
+  reviewed.instagramCopy = "Copy sintético para fixture";
+  reviewed.assets = [
+    {
+      id: "asset-fixture",
+      url: "https://fixture.example/image.jpg",
+      localPath: "",
+      mediaType: "image",
+      altText: "Imagen fixture",
+      credit: "Fixture",
+    },
+  ];
+  const revision = publicationRevisionFor(reviewed)!;
+  reviewed.publicationEvents = [
+    {
+      id: "event-fixture",
+      name: "publication.ready_for_review",
+      revision,
+      createdAt: date(now - 25 * hour),
+      data: { publicationId: reviewed.id, revision },
+    },
+  ];
+  reviewed.editorialAiReview = {
+    decision: "rejected",
+    revision,
+    reason: "Falta corroborar la fecha de publicación.",
+    reviewerId: "synthetic-reviewer",
+    idempotencyKey: "review-fixture-key",
+    reviewedAt: date(now - 24 * hour),
+  };
+  observe(reviewed, 24, ["reach", "shares"]);
+  const result = analyzeInstagramGrowth([reviewed], [], { days: 7, limit: 10, placement: "story" }, now);
+  assert.equal(result.items[0]!.candidateId, "candidate-fixture");
+  assert.equal(result.items[0]!.remoteMediaId, "ig-reviewed-story");
+  assert.equal(result.items[0]!.placement, "story");
+  assert.equal(result.items[0]!.editorialReview!.isCurrent, true);
+  assert.equal(result.items[0]!.editorialReview!.latencyMs, hour);
+  assert.equal(result.editorialReview.eligible, 1);
+  assert.equal(result.editorialReview.reviewed, 1);
+  assert.equal(result.editorialReview.rejected, 1);
+  assert.equal(result.editorialReview.medianLatencyMs, hour);
+  assert.deepEqual(result.editorialReview.reasons, [
+    {
+      decision: "rejected",
+      reason: "Falta corroborar la fecha de publicación.",
+      samples: 1,
+      currentSamples: 1,
+    },
+  ]);
+  assert.equal(result.editorialReview.unavailableHistoricalCounts.priorRejections, null);
+  assert.equal(result.editorialReview.unavailableHistoricalCounts.regenerations, null);
+  assert.equal(result.editorialReview.unavailableHistoricalCounts.corrections, null);
+  assert.ok(result.cohorts.some((cohort) => "placement" in cohort && cohort.placement === "story"));
+});
+
+test("identifica una publicación extra sólo por el marcador explícito y permite filtrarla", () => {
+  const extra = item("extra-feed", 24, "carousel");
+  extra.instagramDailyExtraReason = "Ajuste editorial de muestra para fixture.";
+  observe(extra, 24, ["reach", "shares"]);
+  const result = analyzeInstagramGrowth([extra], [], { days: 7, limit: 10, dayType: "extra", placement: "feed" }, now);
+  assert.equal(result.total, 1);
+  assert.equal(result.items[0]!.dayType, "extra");
+  assert.equal(result.items[0]!.placement, "feed");
+  assert.ok(result.cohorts.some((cohort) => "dayType" in cohort && cohort.dayType === "extra"));
 });
