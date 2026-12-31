@@ -2052,7 +2052,19 @@ export class ContentManager {
     return { refreshed, failed: outcomes.length - refreshed, accountStatus };
   }
 
-  async instagramGrowth(options: { days: number; limit: number }, now = Date.now()) {
+  async instagramGrowth(
+    options: {
+      days: number;
+      limit: number;
+      pillar?: string;
+      topic?: string;
+      format?: ContentItem["type"];
+      city?: string;
+      audienceAge?: string;
+      dayType?: "normal" | "extra";
+    },
+    now = Date.now(),
+  ) {
     const [contents, accounts] = await Promise.all([this.store.list("published"), this.store.instagramAccounts()]);
     return analyzeInstagramGrowth(contents, accounts, options, now);
   }
