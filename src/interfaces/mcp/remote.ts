@@ -48,6 +48,11 @@ import {
   publicInstagramDraft,
 } from "../../domain/content/social-carousel.js";
 import { socialEditorialStandardsSchema } from "../../domain/content/social-editorial-standards.js";
+import { editorialCatalog, rankEditorialCandidates } from "../../domain/content/editorial-catalog.js";
+import type { EditorialCatalogRepository } from "../../domain/content/editorial-catalog.js";
+import { editorialFeedSchema } from "../../domain/content/editorial-catalog.js";
+import { EditorialRadar } from "../../application/editorial-radar.js";
+import { MemoryEditorialCatalogStore } from "../../infrastructure/persistence/editorial-catalog-store.js";
 import type { SocialTemplateRepository } from "../../domain/content/social-template.js";
 import { MemorySocialTemplateStore } from "../../infrastructure/persistence/social-templates.js";
 import {
@@ -469,6 +474,7 @@ export const createRemoteMcpServer = (
   verifyEventCallback: CallbackVerifier = verifyCallbackChallenge,
   verifiedAuth?: { scopes: string[]; extra?: Record<string, unknown> },
   media?: MediaAssetService,
+  editorialCatalogStore?: EditorialCatalogRepository,
 ) => {
   const server = new McpServer({
     name: "afterstage-notes",
@@ -748,6 +754,81 @@ export const createRemoteMcpServer = (
   const aiNewsUnavailable = (): never => {
     throw new Error("El módulo de novedades no está configurado");
   };
+  {
+    const activeEditorialStore = editorialCatalogStore ?? new MemoryEditorialCatalogStore();
+    const radar = new EditorialRadar(activeEditorialStore);
+    registerTool(
+      "configurar_fuente_editorial",
+      {
+        title: "Configurar fuente de un pilar editorial",
+        description: "Guarda o actualiza un feed RSS público por pilar. No importa contenido privado ni publica.",
+        inputSchema: { feed: z.unknown() },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      },
+      async ({ feed }, extra) => {
+        authFromExtra(extra, "notes:write", writeNotesRoles);
+        const parsed = editorialFeedSchema.parse(feed);
+        await activeEditorialStore.saveFeed(parsed);
+        return textResult({ feed: parsed, saved: true });
+      },
+    );
+    registerTool(
+      "actualizar_radar_editorial",
+      {
+        title: "Actualizar radar editorial",
+        description:
+          "Lee feeds públicos configurados y persiste candidatos con fuentes y estado de evidencia/visual para revisión independiente. Nunca publica.",
+        inputSchema: {},
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      },
+      async (_input, extra) => {
+        authFromExtra(extra, "notes:write", writeNotesRoles);
+        return textResult(await radar.refresh());
+      },
+    );
+    registerTool(
+      "listar_radar_editorial",
+      {
+        title: "Listar candidatos del radar editorial",
+        description:
+          "Muestra candidatos persistidos junto a fuentes, hechos declarados y evidencia visual; Dot/GPT debe revisar independientemente antes de redactar.",
+        inputSchema: { limit: z.number().int().min(1).max(100).default(30) },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      },
+      async ({ limit }, extra) => {
+        authFromExtra(extra, "notes:read", readNotesRoles);
+        return textResult(await radar.list(limit));
+      },
+    );
+  }
+  registerTool(
+    "obtener_catalogo_editorial",
+    {
+      title: "Consultar catálogo y criterios editoriales",
+      description:
+        "Devuelve la pauta data-driven de pilares, formatos, fuentes y criterios de selección de Afterstage. Separa familias editoriales de guías de publicación y estilos visuales.",
+      inputSchema: {},
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+    },
+    async (_input, extra) => {
+      authFromExtra(extra, "notes:read", readNotesRoles);
+      return textResult(editorialCatalogStore ? await editorialCatalogStore.get() : editorialCatalog);
+    },
+  );
+  registerTool(
+    "rankear_pool_editorial",
+    {
+      title: "Evaluar pool candidato editorial",
+      description:
+        "Evalúa candidatos con datos y fuentes aportados; devuelve elegibilidad y prioridad dinámica. No crea borradores ni publica. Cada candidato requiere fuente primaria, hechos verificados y procedencia visual cuando corresponde.",
+      inputSchema: { candidates: z.array(z.unknown()).max(100) },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ candidates }, extra) => {
+      authFromExtra(extra, "notes:write", writeNotesRoles);
+      return textResult({ catalogVersion: editorialCatalog.version, candidates: rankEditorialCandidates(candidates) });
+    },
+  );
   registerTool(
     "buscar_novedades_semana",
     {
@@ -3740,6 +3821,7 @@ export const mountRemoteMcp = (
   aiNews?: AiNewsManager,
   bugReports?: BugReportManager,
   media?: MediaAssetService,
+  editorialCatalogStore?: EditorialCatalogRepository,
 ) => {
   const resourceUrl = new URL("/mcp", publicUrl);
   const provider = new McpOAuthProvider({ store, users, resourceUrl, issuerUrl: publicUrl });
@@ -3910,6 +3992,7 @@ export const mountRemoteMcp = (
         verifyCallbackChallenge,
         request.auth,
         media,
+        editorialCatalogStore,
       );
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);

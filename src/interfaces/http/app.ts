@@ -91,6 +91,7 @@ import type { AiNewsManager } from "../../application/ai-news-manager.js";
 import { BugReportManager } from "../../application/bug-report-manager.js";
 import { bugReportInputSchema } from "../../domain/bug-reports/types.js";
 import type { EditorialVoiceRepository } from "../../infrastructure/persistence/editorial-voice-store.js";
+import type { EditorialCatalogRepository } from "../../domain/content/editorial-catalog.js";
 import { MailboxManager, MailSendingNotConfiguredError } from "../../application/mailbox-manager.js";
 import { inboundMailSchema, mailReplyIdempotencyKeySchema, mailReplySchema } from "../../domain/mail/types.js";
 import { mailRouteInputSchema, mailRoutePatchSchema } from "../../domain/mail/routing.js";
@@ -469,6 +470,7 @@ export const createApp = async (
   socialSeries?: SocialSeriesRepository,
   aiNews?: AiNewsManager,
   bugReports?: BugReportManager,
+  editorialCatalogStore?: EditorialCatalogRepository,
 ) => {
   const app = express();
   const outboundMailer = mailer ?? new PressMailer();
@@ -612,6 +614,7 @@ export const createApp = async (
         aiNews,
         bugReports,
         media,
+        editorialCatalogStore,
       );
   }
   app.use(
