@@ -7,12 +7,15 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/bootstrap/server.js",
+    "test:media-s3-e2e": "tsx scripts/media-s3-minio-e2e.ts",
     "users:upsert": "node scripts/upsert-user.mjs",
     "test": "node --test --import tsx 'src/**/*.test.ts'",
     "format": "prettier --write src",
     "format:check": "prettier --check src"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1200.0",
+    "@aws-sdk/s3-request-presigner": "^3.1200.0",
     "@modelcontextprotocol/sdk": "^1.20.2",
     "cors": "^2.8.5",
     "express": "^5.1.0",

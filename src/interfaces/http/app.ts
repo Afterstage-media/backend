@@ -623,6 +623,57 @@ export const createApp = async (
         eventsFeed,
       );
   }
+  app.use("/media", async (request, response, next) => {
+    if (!media?.s3Configured) return next();
+    let key: string;
+    try {
+      key = decodeURIComponent(request.path.replace(/^\//, ""));
+    } catch {
+      response.sendStatus(400);
+      return;
+    }
+    if (!key.startsWith("public/") || key.split("/").includes("..")) {
+      response.sendStatus(404);
+      return;
+    }
+    try {
+      if (request.method === "HEAD") {
+        const object = await media.inspectPublicObject(key);
+        if (!object) return next();
+        response
+          .status(200)
+          .set({
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, max-age=60",
+            "Content-Length": String(object.size),
+            "Content-Type": object.contentType || "application/octet-stream",
+            ETag: object.etag,
+          })
+          .end();
+        return;
+      }
+      if (request.method !== "GET") return next();
+      const object = await media.readPublicObject(key, request.header("Range"));
+      if (!object) return next();
+      response.status(object.status).set({
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=60",
+        "Content-Length": String(object.size),
+        "Content-Type": object.contentType,
+        ETag: object.etag,
+      });
+      if (object.contentRange) response.setHeader("Content-Range", object.contentRange);
+      if (object.lastModified) response.setHeader("Last-Modified", object.lastModified);
+      object.body.on("error", next);
+      object.body.pipe(response);
+    } catch (error) {
+      if (error && typeof error === "object" && "name" in error && String(error.name) === "InvalidRange") {
+        response.sendStatus(416);
+        return;
+      }
+      next(error);
+    }
+  });
   app.use(
     "/media",
     express.static(mediaRoot, {
@@ -2635,7 +2686,7 @@ export const createApp = async (
     if (!updated) return response.status(404).json({ error: "Contenido no encontrado" });
     if (media) await media.syncContentAssets(item.id, updated.assets);
     for (const asset of oldGenerated) {
-      if (asset.storage !== "r2" && asset.url) {
+      if (asset.storage !== "r2" && asset.storage !== "s3" && asset.url) {
         const filename = path.basename(new URL(asset.url).pathname);
         await unlink(
           path.join(process.env.MEDIA_ROOT ?? process.env.UPLOAD_DIR ?? path.resolve("uploads"), filename),
@@ -2762,7 +2813,7 @@ export const createApp = async (
   });
   app.post("/api/assets/grants", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.configured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const input = z
@@ -2802,7 +2853,7 @@ export const createApp = async (
   });
   app.post("/api/assets/multipart", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.multipartConfigured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2847,7 +2898,7 @@ export const createApp = async (
   });
   app.post("/api/assets/:id/multipart/resume", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.multipartConfigured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2869,9 +2920,45 @@ export const createApp = async (
       throw error;
     }
   });
+  app.post(
+    "/api/assets/:id/multipart/parts/:partNumber/url",
+    requireRole("admin", "editor"),
+    async (request, response) => {
+      if (!media?.multipartConfigured) {
+        response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
+        return;
+      }
+      const actor = (request as typeof request & { actor?: Actor }).actor;
+      if (!actor) {
+        response.status(401).json({ error: "No autorizado" });
+        return;
+      }
+      const input = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/i) }).parse(request.body);
+      try {
+        response.json(
+          await media.presignMultipartPart(
+            String(request.params.id),
+            actor.id,
+            Number(request.params.partNumber),
+            input.sha256,
+          ),
+        );
+      } catch (error) {
+        if (error instanceof MediaAssetConflictError) {
+          response.status(409).json({ error: error.message });
+          return;
+        }
+        if (error instanceof MediaAssetNotFoundError) {
+          response.status(404).json({ error: "Asset no encontrado" });
+          return;
+        }
+        throw error;
+      }
+    },
+  );
   app.post("/api/assets/:id/multipart/complete", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.multipartConfigured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2903,7 +2990,7 @@ export const createApp = async (
   });
   app.delete("/api/assets/:id/multipart", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.multipartConfigured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2928,7 +3015,7 @@ export const createApp = async (
   });
   app.post("/api/assets/:id/complete", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.configured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2936,11 +3023,23 @@ export const createApp = async (
       response.status(401).json({ error: "No autorizado" });
       return;
     }
-    response.json(await media.completeUpload(String(request.params.id), actor.id));
+    try {
+      response.json(await media.completeUpload(String(request.params.id), actor.id));
+    } catch (error) {
+      if (error instanceof MediaAssetConflictError) {
+        response.status(409).json({ error: error.message });
+        return;
+      }
+      if (error instanceof MediaAssetNotFoundError) {
+        response.status(404).json({ error: "Asset no encontrado" });
+        return;
+      }
+      throw error;
+    }
   });
   app.delete("/api/assets/:id", requireRole("admin", "editor"), async (request, response) => {
     if (!media?.configured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const actor = (request as typeof request & { actor?: Actor }).actor;
@@ -2953,7 +3052,7 @@ export const createApp = async (
   });
   app.post("/api/assets/maintenance", requireRole("admin"), async (_request, response) => {
     if (!media?.configured) {
-      response.status(503).json({ error: "El almacenamiento R2 no está configurado" });
+      response.status(503).json({ error: "El almacenamiento de medios no está configurado" });
       return;
     }
     const cleaned = await media.cleanup();

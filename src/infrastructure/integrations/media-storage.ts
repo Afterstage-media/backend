@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ContentItem } from "../../domain/content/types.js";
+import { S3CompatibleMediaClient } from "./s3-compatible-media.js";
 import {
   MediaAssetConflictError,
   MediaAssetNotFoundError,
@@ -38,7 +39,7 @@ export type MediaUploadGrant = {
 export type MediaAssetResponse = {
   id: string;
   mediaAssetId: string;
-  storage: "r2";
+  storage: "r2" | "s3";
   key: string;
   url: string;
   mediaType: "image" | "video";
@@ -58,6 +59,7 @@ export type MediaMultipartSession = {
   status?: string;
   reused?: boolean;
   uploadUrlTemplate?: string;
+  partUploadMode?: "gateway" | "presigned";
 };
 
 export type MediaMultipartInput = {
@@ -77,8 +79,8 @@ const monthKey = (date = new Date()): string => {
 const encodeKey = (key: string): string => key.split("/").map(encodeURIComponent).join("/");
 
 export class MediaStorageUnavailableError extends Error {
-  constructor() {
-    super("El almacenamiento de medios R2 no está configurado");
+  constructor(message = "El almacenamiento de medios no está configurado") {
+    super(message);
     this.name = "MediaStorageUnavailableError";
   }
 }
@@ -98,6 +100,7 @@ export class MediaMalwareDetectedError extends Error {
 }
 
 export class MediaGatewayClient {
+  readonly providerType = "r2" as const;
   private readonly baseUrl = (process.env.MEDIA_GATEWAY_URL ?? "").replace(/\/$/, "");
   private readonly token = process.env.MEDIA_GATEWAY_SERVICE_TOKEN ?? "";
   private readonly publicBaseUrl = (process.env.MEDIA_PUBLIC_BASE_URL ?? "").replace(/\/$/, "");
@@ -185,6 +188,7 @@ export class MediaGatewayClient {
       partCount: data.partCount,
       reused: data.resumed === true,
       uploadUrlTemplate: `${this.baseUrl}/v1/multipart/${encodeURIComponent(data.grant)}/parts/{partNumber}`,
+      partUploadMode: "gateway",
     };
   }
 
@@ -296,14 +300,23 @@ export class MediaAssetService {
   constructor(
     private readonly store: MongoMediaAssetStore,
     private readonly gateway = new MediaGatewayClient(),
+    private readonly s3 = new S3CompatibleMediaClient(),
   ) {}
 
+  private get s3ProviderSelected(): boolean {
+    return process.env.MEDIA_STORAGE_PROVIDER === "s3";
+  }
+
   get configured(): boolean {
-    return this.gateway.configured;
+    return this.s3ProviderSelected ? this.s3.configured : this.gateway.configured;
   }
 
   get multipartConfigured(): boolean {
-    return this.gateway.configured;
+    return this.configured;
+  }
+
+  get s3Configured(): boolean {
+    return this.s3ProviderSelected && this.s3.configured;
   }
 
   get scannerConfigured(): boolean {
@@ -318,6 +331,8 @@ export class MediaAssetService {
     ownerId?: string,
   ): Promise<MediaUploadGrant[]> {
     if (!this.configured) throw new MediaStorageUnavailableError();
+    if (this.s3ProviderSelected)
+      throw new MediaStorageUnavailableError("Los grants simples S3 requieren la ruta multipart con escaneo CLEAN");
     const grants: MediaUploadGrant[] = [];
     for (const file of files) {
       const assetId = randomUUID();
@@ -385,6 +400,7 @@ export class MediaAssetService {
       assetId: reservation._id,
       ownerId,
       contentId,
+      key: reservation.key,
       contentType: reservation.contentType as MultipartMediaContentType,
       size: reservation.sizeBytes,
       quota: {
@@ -393,11 +409,20 @@ export class MediaAssetService {
         monthlyBytesAfterReservation: reservation.monthlyBytesAfterReservation,
       },
     };
-    const session = reservation.uploadId
-      ? await this.gateway.renewMultipart({ ...sessionInput, uploadId: reservation.uploadId })
-      : await this.gateway.createMultipart(sessionInput);
+    const session = this.s3ProviderSelected
+      ? reservation.uploadId
+        ? await this.s3.renewMultipart({ ...sessionInput, uploadId: reservation.uploadId })
+        : await this.s3.createMultipart(sessionInput)
+      : reservation.uploadId
+        ? await this.gateway.renewMultipart({
+            assetId: reservation._id,
+            ownerId,
+            contentId,
+            uploadId: reservation.uploadId,
+          })
+        : await this.gateway.createMultipart(sessionInput);
     await this.store.setMultipartUploadId(reservation._id, ownerId, session.uploadId);
-    return { ...session, reused: reused || session.reused };
+    return { ...session, reused: Boolean(reused || ("reused" in session && session.reused)) };
   }
 
   async resumeMultipartSession(assetId: string, ownerId: string): Promise<MediaMultipartSession> {
@@ -406,14 +431,60 @@ export class MediaAssetService {
     if (!asset || !asset.uploadId || !asset.requestedContentId) throw new MediaAssetNotFoundError(assetId);
     if (asset.status !== "pending" && asset.status !== "quarantined")
       throw new MediaAssetConflictError(`multipart_${asset.status}`);
-    const session = await this.gateway.renewMultipart({
+    if (this.s3ProviderSelected && asset.status === "quarantined") {
+      return {
+        assetId,
+        uploadId: asset.uploadId,
+        grant: asset.uploadId,
+        key: asset.key,
+        expiresAt: Math.floor(Date.now() / 1000) + this.s3.urlTtlSeconds,
+        partSize: this.s3.partSize,
+        partCount: Math.ceil(asset.sizeBytes / this.s3.partSize),
+        partUploadMode: "presigned",
+        uploadUrlTemplate: "",
+        status: "quarantined",
+        parts: [],
+      };
+    }
+    const input = {
       assetId,
       ownerId,
       contentId: asset.requestedContentId,
+      key: asset.key,
+      contentType: asset.contentType,
+      size: asset.sizeBytes,
       uploadId: asset.uploadId,
-    });
-    const listed = await this.gateway.listMultipart(session.grant);
+    };
+    const session = this.s3ProviderSelected
+      ? await this.s3.renewMultipart(input)
+      : await this.gateway.renewMultipart(input);
+    const listed = this.s3ProviderSelected
+      ? await this.s3.listMultipart(session.uploadId, session.key)
+      : await this.gateway.listMultipart(session.grant);
     return { ...session, status: listed.status, parts: listed.parts };
+  }
+
+  async presignMultipartPart(
+    assetId: string,
+    ownerId: string,
+    partNumber: number,
+    sha256: string,
+  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: number }> {
+    if (!this.s3Configured) throw new MediaStorageUnavailableError();
+    const asset = await this.store.getOwned(assetId, ownerId);
+    if (!asset || !asset.uploadId || asset.status !== "pending") throw new MediaAssetNotFoundError(assetId);
+    const partSize = this.s3.partSize;
+    const partCount = Math.ceil(asset.sizeBytes / partSize);
+    if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > partCount)
+      throw new MediaAssetConflictError("multipart_part_number_invalid");
+    const expectedSize = partNumber === partCount ? asset.sizeBytes - partSize * (partCount - 1) : partSize;
+    return this.s3.presignMultipartPart({
+      key: asset.key,
+      uploadId: asset.uploadId,
+      partNumber,
+      size: expectedSize,
+      sha256,
+    });
   }
 
   async completeMultipartUpload(assetId: string, ownerId: string): Promise<MediaAssetResponse> {
@@ -423,13 +494,21 @@ export class MediaAssetService {
     if (asset.status === "uploaded" || asset.status === "linked") return this.toResponse(asset);
     const wasPending = asset.status === "pending";
     if (asset.status === "pending" || asset.status === "quarantined") {
-      const completed = await this.gateway.renewMultipart({
+      const input = {
         assetId,
         ownerId,
         contentId: asset.requestedContentId,
+        key: asset.key,
+        contentType: asset.contentType,
+        size: asset.sizeBytes,
         uploadId: asset.uploadId,
-      });
-      const result = await this.gateway.completeMultipart(completed.grant);
+      };
+      const result =
+        this.s3ProviderSelected && asset.status === "quarantined"
+          ? { key: asset.key, size: asset.sizeBytes, status: "quarantined" }
+          : this.s3ProviderSelected
+            ? await this.completeS3Multipart(input)
+            : await this.completeGatewayMultipart(input);
       if (result.size !== asset.sizeBytes) throw new Error("El gateway no confirmó el tamaño de la cuarentena");
       if (result.status === "clean" && result.key) {
         return this.toResponse(await this.store.markPromotedClean(assetId, ownerId, result.key));
@@ -446,14 +525,21 @@ export class MediaAssetService {
       const result = await this.scanMultipartAsset(claimed);
       if (result.status === "infected") {
         await this.store.finishRejectedScan(assetId, ownerId, result.reason || "malware_detected");
-        await this.gateway
-          .deleteQuarantine({ assetId, ownerId, contentId: claimed.requestedContentId! })
-          .catch((error) => this.store.recordError(assetId, error instanceof Error ? error.message : String(error)));
+        await (
+          this.s3ProviderSelected
+            ? this.s3.deleteQuarantineByKey(claimed.key, claimed.uploadId ?? undefined)
+            : this.gateway.deleteQuarantine({ assetId, ownerId, contentId: claimed.requestedContentId! })
+        ).catch((error) => this.store.recordError(assetId, error instanceof Error ? error.message : String(error)));
         throw new MediaMalwareDetectedError();
       }
       if (result.status !== "clean")
         throw new MediaScannerUnavailableError("El escáner devolvió un resultado no concluyente");
-      const promoted = await this.gateway.promoteQuarantine(ownerId, assetId, claimed.requestedContentId!);
+      const promoted = this.s3ProviderSelected
+        ? await this.s3.promoteQuarantineByKey(
+            claimed.key,
+            `public/${monthKey()}/${claimed.requestedContentId}/${assetId}`,
+          )
+        : await this.gateway.promoteQuarantine(ownerId, assetId, claimed.requestedContentId!);
       const clean = await this.store.finishCleanScan(assetId, ownerId, promoted.key);
       return this.toResponse(clean);
     } catch (error) {
@@ -463,25 +549,70 @@ export class MediaAssetService {
     }
   }
 
+  private async completeS3Multipart(input: {
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    key: string;
+    contentType: string;
+    size: number;
+    uploadId: string;
+  }): Promise<{ key: string; size: number; status: string }> {
+    const session = await this.s3.renewMultipart(input);
+    return this.s3.completeMultipart({
+      key: session.key,
+      uploadId: session.uploadId,
+      size: input.size,
+      partSize: session.partSize,
+      partCount: session.partCount,
+    });
+  }
+
+  private async completeGatewayMultipart(input: {
+    assetId: string;
+    ownerId: string;
+    contentId: string;
+    key: string;
+    contentType: string;
+    size: number;
+    uploadId: string;
+  }): Promise<{ key: string; size: number; status: string }> {
+    const session = await this.gateway.renewMultipart(input);
+    return this.gateway.completeMultipart(session.grant);
+  }
+
   async abortMultipartUpload(assetId: string, ownerId: string): Promise<void> {
     const asset = await this.store.getOwned(assetId, ownerId);
     if (!asset) throw new MediaAssetNotFoundError(assetId);
     if (asset.status === "deleted" || asset.status === "rejected") return;
     if (asset.status === "scanning") throw new MediaAssetConflictError("scan_in_progress");
     if (asset.status === "pending" && asset.uploadId && asset.requestedContentId) {
-      await this.gateway.serviceAbortMultipart({
-        assetId,
-        ownerId,
-        contentId: asset.requestedContentId,
-        uploadId: asset.uploadId,
-      });
+      if (this.s3ProviderSelected) await this.s3.abortMultipart(asset.key, asset.uploadId);
+      else
+        await this.gateway.serviceAbortMultipart({
+          assetId,
+          ownerId,
+          contentId: asset.requestedContentId,
+          uploadId: asset.uploadId,
+        });
     } else if (asset.status === "quarantined") {
       if (!asset.requestedContentId) throw new MediaAssetNotFoundError(assetId);
-      await this.gateway.deleteQuarantine({ assetId, ownerId, contentId: asset.requestedContentId });
+      if (this.s3ProviderSelected) await this.s3.deleteQuarantineByKey(asset.key, asset.uploadId ?? undefined);
+      else await this.gateway.deleteQuarantine({ assetId, ownerId, contentId: asset.requestedContentId });
     } else {
       throw new MediaAssetConflictError(`multipart_${asset.status}`);
     }
     await this.store.markDeleted(assetId);
+  }
+
+  async readPublicObject(key: string, range?: string) {
+    if (!this.s3Configured || !key.startsWith("public/")) return null;
+    return this.s3.readPublicObject(key, range);
+  }
+
+  async inspectPublicObject(key: string) {
+    if (!this.s3Configured || !key.startsWith("public/")) return null;
+    return this.s3.inspect(key);
   }
 
   private async scanMultipartAsset(
@@ -490,7 +621,9 @@ export class MediaAssetService {
     const endpoint = process.env.MEDIA_SCANNER_URL;
     const scannerToken = process.env.MEDIA_SCANNER_TOKEN;
     if (!endpoint || !scannerToken || !asset.ownerId) throw new MediaScannerUnavailableError();
-    const source = await this.gateway.readQuarantine(asset.ownerId, asset._id);
+    const source = this.s3ProviderSelected
+      ? await this.s3.readQuarantineByKey(asset.key)
+      : await this.gateway.readQuarantine(asset.ownerId, asset._id);
     if (!source.ok || !source.body)
       throw new MediaScannerUnavailableError(`No se pudo leer cuarentena para escaneo (${source.status})`);
     const headers = new Headers({
@@ -527,10 +660,11 @@ export class MediaAssetService {
   }
 
   async completeUpload(assetId: string, ownerId?: string): Promise<MediaAssetResponse> {
+    if (this.s3ProviderSelected) throw new MediaAssetConflictError("s3_multipart_scan_required");
     const asset = ownerId ? await this.store.getOwned(assetId, ownerId) : await this.store.get(assetId);
     if (!asset || asset.status === "deleted") throw new MediaAssetNotFoundError(assetId);
     if (asset.ownerId && asset.ownerId !== ownerId) throw new MediaAssetNotFoundError(assetId);
-    const object = await this.gateway.inspect(asset.key);
+    const object = this.s3ProviderSelected ? await this.s3.inspect(asset.key) : await this.gateway.inspect(asset.key);
     if (!object) throw new Error("La foto todavía no está disponible en R2");
     if (object.size !== asset.sizeBytes || object.contentType !== asset.contentType) {
       await this.gateway.remove(asset.key).catch(() => undefined);
@@ -543,7 +677,7 @@ export class MediaAssetService {
 
   async syncContentAssets(contentId: string, assets: ContentItem["assets"]): Promise<void> {
     const ids = assets
-      .filter((asset) => asset.storage === "r2")
+      .filter((asset) => asset.storage === "r2" || asset.storage === "s3")
       .map((asset) => asset.mediaAssetId || asset.id)
       .filter(Boolean);
     await this.store.syncContentAssets(contentId, ids);
@@ -553,7 +687,10 @@ export class MediaAssetService {
     const asset = ownerId ? await this.store.getOwned(assetId, ownerId) : await this.store.get(assetId);
     if (!asset || asset.status === "deleted") return;
     if (asset.ownerId && asset.ownerId !== ownerId) throw new MediaAssetNotFoundError(assetId);
-    if (this.configured) await this.gateway.remove(asset.key);
+    if (this.configured) {
+      if (this.s3ProviderSelected) await this.s3.remove(asset.key);
+      else await this.gateway.remove(asset.key);
+    }
     await this.store.markDeleted(assetId);
   }
 
@@ -569,13 +706,16 @@ export class MediaAssetService {
           asset.uploadId &&
           ["pending", "quarantined", "scanning", "rejected"].includes(asset.status)
         ) {
-          await this.gateway.deleteQuarantine({
-            assetId: asset._id,
-            ownerId: asset.ownerId,
-            contentId: asset.requestedContentId,
-          });
+          if (this.s3ProviderSelected) await this.s3.deleteQuarantineByKey(asset.key, asset.uploadId ?? undefined);
+          else
+            await this.gateway.deleteQuarantine({
+              assetId: asset._id,
+              ownerId: asset.ownerId,
+              contentId: asset.requestedContentId,
+            });
         } else {
-          await this.gateway.remove(asset.key);
+          if (this.s3ProviderSelected) await this.s3.remove(asset.key);
+          else await this.gateway.remove(asset.key);
         }
         await this.store.markDeleted(asset._id);
         removed += 1;
@@ -593,7 +733,9 @@ export class MediaAssetService {
     let scanned = 0;
     let orphaned = 0;
     do {
-      const page = await this.gateway.list("public/", cursor);
+      const page = this.s3ProviderSelected
+        ? await this.s3.list("public/", cursor)
+        : await this.gateway.list("public/", cursor);
       for (const object of page.objects) {
         seen.add(object.key);
         scanned += 1;
@@ -613,9 +755,9 @@ export class MediaAssetService {
     return {
       id: asset._id,
       mediaAssetId: asset._id,
-      storage: "r2",
+      storage: this.s3ProviderSelected ? "s3" : "r2",
       key: asset.key,
-      url: this.gateway.publicUrl(asset.key),
+      url: this.s3ProviderSelected ? this.s3.publicUrl(asset.key) : this.gateway.publicUrl(asset.key),
       mediaType: asset.contentType.startsWith("video/") ? "video" : "image",
       altText: "",
       credit: "",
