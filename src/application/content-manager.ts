@@ -348,6 +348,8 @@ export class ContentManager {
       tags: string[];
       idempotencyKey: string;
       publicationStandardsRevision?: number;
+      photo?: EditorialPressImage;
+      editorialMetadata?: ContentItem["editorialMetadata"];
     },
   ): Promise<ContentItem> {
     if (template.status !== "published" || template.outputType !== "story" || !template.channels.includes("instagram"))
@@ -378,7 +380,7 @@ export class ContentManager {
       existing.socialTemplateId === template.id &&
       JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(data);
     if (existing && !payloadMatches) throw new ContentIdempotentOperationError("conflict");
-    if (existing?.assets.length) return existing;
+    if (existing?.assets.length && existing.socialRenderedAt) return existing;
     const draft =
       existing ??
       (await this.store.create(
@@ -393,19 +395,39 @@ export class ContentManager {
           instagramCopy: input.instagramCopy,
           tags: input.tags,
           source: input.source,
-          notes: `Borrador diario generado con Gemini. Requiere revisión editorial; no está publicado ni programado. Estándares editoriales usados: revisión ${input.publicationStandardsRevision ?? 0}.`,
+          notes: `Borrador diario automatizado. Requiere revisión editorial independiente; no está publicado ni programado. Estándares editoriales usados: revisión ${input.publicationStandardsRevision ?? 0}.`,
           author: "Afterstage",
           idempotencyKey: input.idempotencyKey,
           socialTemplateId: template.id,
           socialTemplateVersion: template.templateVersion,
           socialTemplateData: data,
+          editorialMetadata: input.editorialMetadata,
         }),
       ));
-    if (draft.status !== "draft" || draft.assets.length) return draft;
-    const rendered = await this.templateRenderer.render(template, draft, data);
+    if (draft.status !== "draft" || draft.socialRenderedAt) return draft;
+    let renderDraft = draft;
+    if (input.photo && !draft.assets.length) {
+      const sourceAssets = await this.persistCarouselImages(
+        draft.id,
+        [
+          {
+            buffer: input.photo.buffer,
+            altText: input.photo.altText,
+            credit: input.photo.credit,
+            photoRights: input.photo.photoRights,
+          },
+        ],
+        "jpeg",
+      );
+      const withPhoto = await this.store.update(draft.id, { assets: sourceAssets, photographer: input.photo.credit });
+      if (!withPhoto) throw new Error("No se pudo guardar la foto de la historia");
+      renderDraft = withPhoto;
+    }
+    const rendered = await this.templateRenderer.render(template, renderDraft, data);
     const jpegRendered = await Promise.all(
       rendered.map(async (image) => ({
         ...image,
+        ...(input.photo ? { photoRights: input.photo.photoRights } : {}),
         buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
       })),
     );
@@ -420,6 +442,52 @@ export class ContentManager {
     if (!updated) throw new Error("No se pudo guardar la historia editorial");
     if (this.mediaStorage?.configured) await this.mediaStorage.syncContentAssets(draft.id, updated.assets);
     return updated;
+  }
+
+  /** Prepare a separate AfterStage teaser card only when today's feed carousel is already live. */
+  async prepareDailyFeedTeaserStory(template: SocialTemplate, day: string): Promise<ContentItem | undefined> {
+    const items = await this.store.list();
+    if (items.some((item) => item.idempotencyKey === `daily-news-story:${day}:teaser`)) return;
+    const dailyStoryCount = items.filter(
+      (item) =>
+        item.type === "story" &&
+        (item.idempotencyKey ?? "").startsWith(`daily-news-story:${day}`) &&
+        /^daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?$/.test(item.idempotencyKey ?? ""),
+    ).length;
+    if (dailyStoryCount >= 2) return;
+    const feed = items.find(
+      (item) =>
+        [`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
+          item.idempotencyKey ?? "",
+        ) &&
+        item.type === "carousel" &&
+        item.status === "published" &&
+        Boolean(item.remoteIds.instagram || item.publishedMediaId) &&
+        (item.socialSlides?.length ?? 0) > 1,
+    );
+    if (!feed) return;
+    const headline = feed.title.trim().length <= 100 ? feed.title.trim() : `${feed.title.trim().slice(0, 97)}…`;
+    const cta = "Carrusel completo en el perfil de AfterStage.";
+    const summary = feed.summary.trim().replace(/\s+/g, " ");
+    const teaserSummary = summary.slice(0, Math.max(0, 180 - cta.length - 3)).trim() || headline;
+    const body = `${teaserSummary} · ${cta}`;
+    return this.prepareEditorialStoryDraft(template, {
+      title: `En el perfil: ${headline}`.slice(0, 100),
+      summary: feed.summary,
+      headline,
+      body,
+      instagramCopy: `${headline}. ${summary.slice(0, 700)} Ya está el carrusel completo en el perfil de AfterStage.`,
+      source: feed.source || "AfterStage · carrusel publicado",
+      sourceLabel: "AfterStage",
+      tags: ["música", "historia diaria", "teaser de carrusel"],
+      idempotencyKey: `daily-news-story:${day}:teaser`,
+      editorialMetadata: {
+        ...(feed.editorialMetadata?.candidateId ? { candidateId: feed.editorialMetadata.candidateId } : {}),
+        pillar: feed.editorialMetadata?.pillar ?? "actualidad",
+        topic: "resumen de carrusel publicado",
+        dayType: "normal",
+      },
+    });
   }
 
   async prepareEditorialGraphic(
@@ -1745,15 +1813,16 @@ export class ContentManager {
   }
 
   private isDailyEditorialCandidate(item: ContentItem) {
-    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2})$/.test(
+    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?)$/.test(
       item.idempotencyKey ?? "",
     );
   }
 
-  async listDailyEditorialReviewQueue(limit = 50) {
+  async listDailyEditorialReviewQueue(limit = 50, type?: "feed" | "story") {
     const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
     const candidates = (await this.store.list())
       .filter((item) => this.isDailyEditorialCandidate(item))
+      .filter((item) => (type === "story" ? item.type === "story" : type === "feed" ? item.type !== "story" : true))
       .map((item) => ({ item, revision: publicationRevisionFor(item) }))
       .filter(({ item, revision }) => Boolean(revision) && ["draft", "approved"].includes(item.status))
       .sort((a, b) => b.item.updatedAt.localeCompare(a.item.updatedAt))
@@ -1768,6 +1837,7 @@ export class ContentManager {
       instagramCopy: item.instagramCopy,
       source: item.source,
       tags: item.tags,
+      editorialMetadata: item.editorialMetadata ?? null,
       idempotencyKey: item.idempotencyKey,
       template: { id: item.socialTemplateId, version: item.socialTemplateVersion, data: item.socialTemplateData },
       assets: item.assets.map(({ id, url, altText, credit, mediaType, photoRights }) => ({
@@ -1827,7 +1897,7 @@ export class ContentManager {
   async publishDailyEditorialStory(id: string, day: string): Promise<ContentItem> {
     let item = await this.required(id);
     if (
-      item.idempotencyKey !== `daily-news-story:${day}` ||
+      !new RegExp(`^daily-news-story:${day}(?::(?:slot-[12]|teaser))?$`).test(item.idempotencyKey ?? "") ||
       item.type !== "story" ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
@@ -1857,12 +1927,11 @@ export class ContentManager {
     return (await this.store.list())
       .filter(
         (item) =>
-          [
-            `weekly-news:${day}`,
-            `weekly-news:${day}:feed-0915`,
-            `weekly-news:${day}:feed-1415`,
-            `daily-news-story:${day}`,
-          ].includes(item.idempotencyKey ?? "") && this.hasAcceptedEditorialReview(item),
+          ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
+            item.idempotencyKey ?? "",
+          ) ||
+            new RegExp(`^daily-news-story:${day}(?::(?:slot-[12]|teaser))?$`).test(item.idempotencyKey ?? "")) &&
+          this.hasAcceptedEditorialReview(item),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }

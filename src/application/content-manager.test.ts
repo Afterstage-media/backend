@@ -1317,7 +1317,7 @@ test("un borrador necesita una foto real, pero no una revisión de derechos para
     permissionType: "written_permission" as const,
     evidenceUrl: "https://label.example/press-release",
     evidenceCheckedAt: new Date().toISOString(),
-    allowedUses: ["instagram"] as const,
+    allowedUses: ["instagram" as const],
     subjectContext: "Artista de prueba y lanzamiento musical",
     contextType: "artist_or_subject" as const,
     documentaryPhotograph: true,
@@ -1470,6 +1470,179 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
     "fixture-story-media",
   );
   assert.equal(publications, 1);
+});
+
+test("la cola de historias admite el segundo slot diario y lo publica una sola vez tras aceptar su revisión", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-ai-story-slot-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const oldFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  context.after(() => {
+    if (oldFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = oldFlag;
+  });
+  let publications = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        publications += 1;
+        return { instagram: "fixture-story-slot-2" };
+      },
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  const story = await manager.prepareEditorialStoryDraft(template, {
+    title: "Festival confirma segunda fecha en Córdoba",
+    summary: "La nueva fecha será el sábado 14 de marzo.",
+    headline: "El festival suma Córdoba",
+    body: "La segunda fecha será el sábado 14 de marzo · Fuente: Prensa",
+    instagramCopy: "El festival suma una fecha en Córdoba.",
+    source: "https://press.example/festival",
+    sourceLabel: "Prensa",
+    tags: ["música", "festivals"],
+    idempotencyKey: "daily-news-story:2026-12-30:slot-2",
+  });
+  const storyQueue = await manager.listDailyEditorialReviewQueue(50, "story");
+  assert.ok(storyQueue.some((candidate) => candidate.id === story.id));
+  assert.equal(
+    (await manager.listDailyEditorialReviewQueue(50, "feed")).some((candidate) => candidate.id === story.id),
+    false,
+  );
+  const current = storyQueue.find((candidate) => candidate.id === story.id);
+  assert.ok(current?.revision);
+  const accepted = await manager.reviewDailyEditorialCandidate({
+    id: story.id,
+    expectedRevision: current.revision,
+    decision: "accepted",
+    reason: "Fuente, fecha, tema y formato de historia verificados.",
+    reviewerId: "dot-reviewer",
+    idempotencyKey: "review:story:slot2:accept",
+  });
+  assert.equal(accepted.status, "approved");
+  assert.ok(
+    (await manager.dailyEditorialReviewCandidates("2026-12-30")).some((candidate) => candidate.id === story.id),
+  );
+  assert.equal((await manager.publishDailyEditorialStory(story.id, "2026-12-30")).status, "published");
+  assert.equal(
+    (await manager.publishDailyEditorialStory(story.id, "2026-12-30")).remoteIds.instagram,
+    "fixture-story-slot-2",
+  );
+  assert.equal(publications, 1);
+});
+
+test("solo crea teaser story con carrusel diario confirmado por Meta y usa CTA de perfil sin simular sticker", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-feed-story-teaser-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    { publish: async () => ({ instagram: "fixture" }) } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-30"), undefined);
+  const feed = await manager.create({
+    type: "carousel",
+    title: "Festival anuncia su grilla completa",
+    summary: "La grilla reúne artistas de cinco géneros y la venta general abre el viernes.",
+    body: "Grilla completa del festival.",
+    channels: ["instagram"],
+    idempotencyKey: "weekly-news:2026-12-30",
+  });
+  await manager.store.update(feed.id, {
+    status: "published",
+    publishedAt: "2026-12-30T13:00:00.000Z",
+    remoteIds: { instagram: "feed-carousel-remote" },
+    publishedMediaId: "feed-carousel-remote",
+    socialSlides: [{ text: "Grilla" }, { text: "Venta" }] as any,
+  });
+  const teaser = await manager.prepareDailyFeedTeaserStory(template, "2026-12-30");
+  assert.ok(teaser);
+  assert.equal(teaser.idempotencyKey, "daily-news-story:2026-12-30:teaser");
+  assert.match(teaser.body, /Carrusel completo en el perfil/i);
+  assert.doesNotMatch(JSON.stringify(teaser.socialTemplateData), /sticker|https?:/i);
+  assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-30"), undefined);
+});
+
+test("la historia automática integra foto documental pertinente, crédito y procedencia en el arte publicado", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-story-photo-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const photo = await sharp({ create: { width: 640, height: 960, channels: 3, background: "#654321" } })
+    .jpeg()
+    .toBuffer();
+  const visualRights = {
+    sourceUrl: "https://press.example/festival.jpg",
+    creator: "Foto de prensa de prueba",
+    license: "Permiso escrito para difusión",
+    licenseVersion: "2026-12",
+    licenseUrl: "https://press.example/terms",
+    termsUrl: "https://press.example/terms",
+    permissionType: "written_permission" as const,
+    evidenceUrl: "https://press.example/festival",
+    evidenceCheckedAt: new Date().toISOString(),
+    allowedUses: ["instagram" as const],
+    subjectContext: "Festival de prueba y escenario principal",
+    contextType: "event_current" as const,
+    documentaryPhotograph: true,
+    review: { status: "pending" as const },
+  };
+  let rendererSawDocumentedPhoto = false;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    { publish: async () => assert.fail("No debe publicar en esta prueba") } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+    undefined,
+    undefined,
+    {
+      render: async (
+        _template: unknown,
+        item: { assets: Array<{ photoRights?: { sourceUrl?: string } }>; title: string },
+      ) => {
+        rendererSawDocumentedPhoto = item.assets.some(
+          (asset) => asset.photoRights?.sourceUrl === visualRights.sourceUrl,
+        );
+        return [{ buffer: photo, altText: item.title, credit: "Foto de prensa de prueba" }];
+      },
+    } as any,
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  const story = await manager.prepareEditorialStoryDraft(template, {
+    title: "Festival anuncia su grilla",
+    summary: "La grilla incorpora bandas de varias provincias.",
+    headline: "El festival confirma su grilla",
+    body: "La grilla incorpora bandas de varias provincias · Fuente: Prensa",
+    instagramCopy: "El festival anunció su grilla completa.",
+    source: "https://press.example/festival",
+    sourceLabel: "Prensa",
+    tags: ["música", "festivals"],
+    idempotencyKey: "daily-news-story:2026-12-30:slot-1",
+    photo: {
+      buffer: photo,
+      sourcePageUrl: "https://press.example/festival",
+      imageUrl: "https://press.example/festival.jpg",
+      altText: "Escenario del festival de este año.",
+      credit: "Foto de prensa de prueba",
+      photoRights: visualRights,
+    },
+    editorialMetadata: { pillar: "cobertura", topic: "grilla del festival", dayType: "normal" },
+  });
+  assert.equal(rendererSawDocumentedPhoto, true);
+  assert.equal(story.assets[0]?.photoRights?.sourceUrl, visualRights.sourceUrl);
+  assert.equal(story.assets[0]?.credit, "Foto de prensa de prueba");
+  assert.equal(story.editorialMetadata?.pillar, "cobertura");
 });
 
 test("el respaldo diario sin imagen original no llega a publicación", async () => {

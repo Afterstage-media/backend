@@ -717,6 +717,12 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     const reviewQueue = await client.callTool({ name: "listar_cola_revision_ia", arguments: { limit: 20 } });
     assert.equal(reviewQueue.isError, undefined);
     assert.deepEqual((reviewQueue.structuredContent as { candidates: unknown[] }).candidates, []);
+    const storyQueue = await client.callTool({
+      name: "listar_cola_revision_ia",
+      arguments: { limit: 20, type: "story" },
+    });
+    assert.equal(storyQueue.isError, undefined);
+    assert.deepEqual((storyQueue.structuredContent as { candidates: unknown[] }).candidates, []);
     currentAuth = authInfo(["press"]);
     const forbiddenAiReview = await client.callTool({
       name: "resolver_revision_ia",

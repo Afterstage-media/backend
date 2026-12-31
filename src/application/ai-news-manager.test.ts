@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AiNewsManager, argentinaEditorialDate, chooseEditorialStory, type AiNewsStore } from "./ai-news-manager.js";
+import {
+  AiNewsManager,
+  argentinaEditorialDate,
+  chooseDailyEditorialStories,
+  chooseEditorialStory,
+  type AiNewsStore,
+} from "./ai-news-manager.js";
 import type { NewsSource, ScrapedItem } from "../domain/ai-news/types.js";
 
 class MemoryNewsStore implements AiNewsStore {
@@ -787,6 +793,37 @@ test("rota enfoques comparables, sin reemplazar una noticia fuerte ni reciclar u
     ),
     artist,
   );
+});
+
+test("stories diarias admiten un segundo candidato solo si es distinto y de alto valor", () => {
+  const item = (title: string, url: string): ScrapedItem => ({
+    id: url,
+    sourceId: "prensa",
+    sourceName: "Prensa",
+    topic: "música",
+    title,
+    url,
+    summary: "La organización confirmó venta general desde el viernes y una fecha adicional en Córdoba.",
+    scrapedAt: new Date().toISOString(),
+  });
+  const festival = {
+    coverage: "festivals" as const,
+    relevanceScore: 94,
+    items: [item("Festival confirmó su grilla", "https://prensa.example/grilla")],
+  };
+  const artist = {
+    coverage: "artists" as const,
+    relevanceScore: 86,
+    items: [item("Artista anunció nueva fecha", "https://prensa.example/fecha")],
+  };
+  const weak = {
+    coverage: "industry" as const,
+    relevanceScore: 79,
+    items: [item("Cambio menor en una plataforma", "https://prensa.example/cambio")],
+  };
+  assert.deepEqual(chooseDailyEditorialStories([festival, artist, weak], []), [festival, artist]);
+  assert.deepEqual(chooseDailyEditorialStories([festival, weak], []), [festival]);
+  assert.deepEqual(chooseDailyEditorialStories([festival, artist], [{ title: festival.items[0]!.title }]), [artist]);
 });
 
 test("la mesa y el planificador comparten la reserva diaria persistente", async () => {
