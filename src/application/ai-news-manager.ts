@@ -427,6 +427,7 @@ export class AiNewsManager {
       suggestedImageUrl?: string;
       imageStatus: "press-image-attached";
       idempotencyKey: string;
+      publicationStandardsRevision: number;
       carouselSlides: Array<{ title: string; body: string }>;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
@@ -527,6 +528,7 @@ export class AiNewsManager {
             photo,
             imageStatus: "press-image-attached",
             idempotencyKey: `weekly-news:${dateKey}${retrySlot ? `:feed-${retrySlot}` : ""}`,
+            publicationStandardsRevision: copy.publicationStandardsRevision ?? 0,
             carouselSlides: copy.carouselSlides,
           };
           const note = await createDraft(input);
@@ -611,6 +613,7 @@ export class AiNewsManager {
       source: string;
       sourceLabel: string;
       idempotencyKey: string;
+      publicationStandardsRevision: number;
     }) => Promise<{ id: string; title: string }>,
     correlationId = "",
     now = new Date(),
@@ -662,6 +665,7 @@ export class AiNewsManager {
             source: sources,
             sourceLabel,
             idempotencyKey: `daily-news-story:${dateKey}`,
+            publicationStandardsRevision: copy.publicationStandardsRevision ?? 0,
           });
           drafts.push(note);
           completedNotes = [

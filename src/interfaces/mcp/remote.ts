@@ -1006,6 +1006,7 @@ export const createRemoteMcpServer = (
           throw new Error("Esta noticia fue solicitada solo para preparar y no entra en la cola diaria");
         const notes = [
           "Borrador generado con Gemini desde el radar. Requiere revisión editorial; no está publicado ni programado.",
+          `Estándares editoriales usados: revisión ${news.publicationStandardsRevision ?? 0}.`,
           news.suggestedImageUrl ? "Imagen sugerida (revisar crédito y uso): " + news.suggestedImageUrl : "",
           news.pressKitUrl ? "Material de prensa original: " + news.pressKitUrl : "",
         ]
