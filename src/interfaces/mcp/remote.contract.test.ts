@@ -43,6 +43,80 @@ const authInfo = (roles: string[]) => ({
   extra: { userId: "editor-1", roles, permissions: [] as string[] },
 });
 
+test("MCP devuelve la misma selección semanal versionada y trazable", async (context) => {
+  const directoryPath = await mkdtemp(path.join(os.tmpdir(), "afterstage-weekly-mcp-"));
+  const previousDomains = process.env.AGENDA_VERIFIED_SOURCE_DOMAINS;
+  process.env.AGENDA_VERIFIED_SOURCE_DOMAINS = "tickets.example.test=ticketing";
+  context.after(async () => {
+    await rm(directoryPath, { recursive: true, force: true });
+    if (previousDomains === undefined) delete process.env.AGENDA_VERIFIED_SOURCE_DOMAINS;
+    else process.env.AGENDA_VERIFIED_SOURCE_DOMAINS = previousDomains;
+  });
+  const manager = new ContentManager(new ContentStore(directoryPath));
+  const press = new PressManager(new PressStore(directoryPath));
+  const feed = {
+    list: async () => [
+      {
+        id: "synthetic-event",
+        name: "Show sintético",
+        artist: "Banda sintética",
+        venue: "Sala sintética",
+        city: "Ciudad sintética",
+        genres: ["Jazz"],
+        startsAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+        status: "planned" as const,
+        organizerContactId: null,
+        url: "https://tickets.example.test/show",
+        source: "synthetic-feed",
+        notes: "",
+        sourceUpdatedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  const server = createRemoteMcpServer(
+    manager,
+    press,
+    new DirectoryManager(),
+    ["editor"],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    feed,
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) => send(message, { ...options, authInfo: authInfo(["editor"]) });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "weekly-agenda-contract", version: "1.0.0" });
+  await client.connect(clientTransport);
+  context.after(async () => {
+    await client.close();
+    await server.close();
+  });
+
+  const result = await client.callTool({ name: "seleccion_semanal_agenda", arguments: { days: 7 } });
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  const payload = result.structuredContent as {
+    schemaVersion: string;
+    selection: Array<{ trace: { eventId: string }; verification: { sourceType: string } }>;
+  };
+  assert.equal(payload.schemaVersion, "afterstage.weekly-music-agenda.v1");
+  assert.equal(payload.selection[0]?.trace.eventId, "synthetic-event");
+  assert.equal(payload.selection[0]?.verification.sourceType, "ticketing");
+});
+
 test("expone contratos de salida como objetos y aplica filtros, límites y roles MCP", async (context) => {
   const previousJwtSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = "mcp-contract-idempotency-secret";
@@ -244,6 +318,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "actualizar_voz_notero",
         "quitar_colaborador_confiable_instagram",
         "revisar_derechos_foto_instagram",
+        "seleccion_semanal_agenda",
       ].sort(),
     );
     const catalog = await client.callTool({ name: "obtener_catalogo_editorial", arguments: {} });
@@ -1086,6 +1161,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "programar_extra_editorial_instagram",
         "actualizar_voz_notero",
         "revisar_derechos_foto_instagram",
+        "seleccion_semanal_agenda",
       ].sort(),
     );
     const forbidden = await client.callTool({ name: "crear_evento", arguments: { name: "No debe existir" } });

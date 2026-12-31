@@ -403,6 +403,78 @@ test("combina eventos editoriales con fuentes RSS externas", async (context) => 
   });
 });
 
+test("expone la selección semanal estructurada por HTTP sin modificar la agenda", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-weekly-agenda-"));
+  const originalDomains = process.env.AGENDA_VERIFIED_SOURCE_DOMAINS;
+  const originalZones = process.env.AGENDA_ZONES_JSON;
+  process.env.AGENDA_VERIFIED_SOURCE_DOMAINS = "tickets.example.test=ticketing";
+  process.env.AGENDA_ZONES_JSON = JSON.stringify({
+    "Zona Norte": { cities: ["Ciudad Sintética"], latitude: -34.5, longitude: -58.5, radiusKm: 40 },
+  });
+  context.after(async () => {
+    await rm(directory, { recursive: true, force: true });
+    if (originalDomains === undefined) delete process.env.AGENDA_VERIFIED_SOURCE_DOMAINS;
+    else process.env.AGENDA_VERIFIED_SOURCE_DOMAINS = originalDomains;
+    if (originalZones === undefined) delete process.env.AGENDA_ZONES_JSON;
+    else process.env.AGENDA_ZONES_JSON = originalZones;
+  });
+  const press = new PressManager(new PressStore(directory));
+  const event = await press.createEvent({
+    name: "Concierto sintético API",
+    artist: "Banda Sintética",
+    venue: "Sala Sintética",
+    city: "Ciudad Sintética",
+    genres: ["Indie"],
+    startsAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+    url: "https://tickets.example.test/show",
+  });
+  const app = await createApp(new ContentManager(new ContentStore(directory)), press, { list: async () => [] });
+  await withServer(app, async (base) => {
+    const response = await fetch(`${base}/api/public/agenda/weekly?zone=Zona%20Norte`);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.schemaVersion, "afterstage.weekly-music-agenda.v1");
+    assert.equal(result.selection[0].trace.eventId, event.id);
+    assert.equal(result.selection[0].verification.sourceType, "ticketing");
+    assert.equal(result.selection[0].event.price, undefined);
+    assert.equal(result.selection[0].visual.status, "needs-selection");
+    assert.equal(result.destination.primary, "instagram");
+    assert.equal((await press.snapshot()).events.length, 1);
+  });
+});
+
+test("oculta una cancelación externa del catálogo público y la conserva como exclusión semanal", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-cancelled-event-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const press = new PressManager(new PressStore(directory));
+  const feed = {
+    list: async () => [
+      {
+        id: "cancelled-synthetic",
+        name: "Show cancelado",
+        artist: "Banda sintética",
+        venue: "Sala sintética",
+        city: "Ciudad sintética",
+        startsAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+        status: "cancelled" as const,
+        organizerContactId: null,
+        url: "https://example.test/show",
+        notes: "",
+        source: "synthetic-feed",
+        sourceUpdatedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  const app = await createApp(manager, press, feed);
+  await withServer(app, async (base) => {
+    assert.deepEqual(await (await fetch(`${base}/api/public/events`)).json(), []);
+    const weekly = await (await fetch(`${base}/api/public/agenda/weekly`)).json();
+    assert.equal(weekly.selection.length, 0);
+    assert.equal(weekly.rejected.cancelled, 1);
+  });
+});
+
 test("expone el catálogo público sin contactos privados y protege el directorio completo", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-directory-api-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

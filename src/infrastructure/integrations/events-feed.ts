@@ -11,11 +11,16 @@ export type ExternalEvent = {
   latitude?: number | null;
   longitude?: number | null;
   startsAt: string | null;
-  status: "planned";
+  datePrecision?: "civil" | "instant";
+  status: "planned" | "cancelled";
   organizerContactId: null;
   url: string;
   notes: string;
   source: string;
+  sourceUpdatedAt?: string;
+  genres?: string[];
+  price?: string;
+  imageUrl?: string;
 };
 
 const decode = (value: string) =>
@@ -37,6 +42,13 @@ const field = (block: string, names: string[]) => {
 };
 const linkField = (block: string) =>
   field(block, ["link", "guid"]) || block.match(/<link[^>]+href=["']([^"']+)["']/i)?.[1] || "";
+const imageField = (block: string) => {
+  const image =
+    block.match(/<(?:media:content|media:thumbnail|enclosure)\b[^>]*(?:url|href)=["']([^"']+)["'][^>]*>/i)?.[1] ??
+    block.match(/<img\b[^>]*src=["']([^"']+)["']/i)?.[1] ??
+    "";
+  return safeLink(image);
+};
 const safeLink = (value: string) => {
   try {
     const url = new URL(value);
@@ -55,10 +67,22 @@ export const parseEventsFeed = (xml: string, source: string): ExternalEvent[] =>
   return blocks
     .map((block, index) => {
       const name = field(block, ["title", "name"]) || "Evento sin título";
-      const date = field(block, ["eventDate", "startDate", "startTime", "pubDate", "published", "updated", "date"]);
+      const date = field(block, ["eventDate", "startDate", "startTime", "date"]);
       const parsedDate = date ? Date.parse(date) : Number.NaN;
       const timestamp = Number.isNaN(parsedDate) ? null : new Date(parsedDate).toISOString();
       const url = safeLink(linkField(block));
+      const sourceUpdated = field(block, ["updated", "pubDate", "published"]);
+      const sourceUpdatedMs = sourceUpdated ? Date.parse(sourceUpdated) : Number.NaN;
+      const status = /cancel(?:led|ed|ado|ada)|suspendid[oa]/i.test(field(block, ["eventStatus", "status"]))
+        ? ("cancelled" as const)
+        : ("planned" as const);
+      const genreText = field(block, ["genre", "category"]);
+      const genres = genreText
+        ? genreText
+            .split(/[,;|]/)
+            .map((genre) => genre.trim())
+            .filter(Boolean)
+        : [];
       return {
         id: `external-${Buffer.from(`${source}:${url || name}:${index}`).toString("base64url")}`,
         name,
@@ -70,14 +94,21 @@ export const parseEventsFeed = (xml: string, source: string): ExternalEvent[] =>
         latitude: coordinate(field(block, ["latitude", "lat", "geo:lat"]), -90, 90),
         longitude: coordinate(field(block, ["longitude", "lng", "lon", "geo:long"]), -180, 180),
         startsAt: timestamp && !Number.isNaN(Date.parse(timestamp)) ? timestamp : null,
-        status: "planned" as const,
+        ...(timestamp
+          ? { datePrecision: /^\d{4}-\d{2}-\d{2}$/.test(date) ? ("civil" as const) : ("instant" as const) }
+          : {}),
+        status,
         organizerContactId: null,
         url,
         notes: field(block, ["description", "summary", "content"]),
         source,
+        ...(Number.isFinite(sourceUpdatedMs) ? { sourceUpdatedAt: new Date(sourceUpdatedMs).toISOString() } : {}),
+        genres,
+        price: field(block, ["price", "ticketPrice", "offers"]),
+        ...(imageField(block) ? { imageUrl: imageField(block) } : {}),
       };
     })
-    .filter((item) => !item.startsAt || Date.parse(item.startsAt) >= Date.now());
+    .filter((item) => item.status === "cancelled" || !item.startsAt || Date.parse(item.startsAt) >= Date.now());
 };
 
 export class EventsFeed {
@@ -114,7 +145,7 @@ export class EventsFeed {
     const unique = [
       ...new Map(
         events.map((event) => [
-          `${event.name.toLowerCase()}|${event.startsAt ?? ""}|${event.venue.toLowerCase()}`,
+          `${event.artist.toLowerCase() || event.name.toLowerCase()}|${(event.startsAt ?? "").slice(0, 10)}|${event.venue.toLowerCase()}|${event.city.toLowerCase()}`,
           event,
         ]),
       ).values(),

@@ -64,6 +64,7 @@ export const toolScopes: Record<string, readonly McpScope[]> = {
   obtener_estadisticas: ["notes:read", "agenda:read"],
   analizar_crecimiento_instagram: ["instagram:metrics"],
   listar_agenda: ["agenda:read"],
+  seleccion_semanal_agenda: ["agenda:read"],
   crear_evento: ["agenda:write"],
   actualizar_evento: ["agenda:write"],
   eliminar_evento: ["agenda:write"],
@@ -194,6 +195,7 @@ const restrictedTools: Record<string, readonly Role[]> = {
   resolver_revision_ia: ["admin", "editor"],
   obtener_estadisticas: ["admin", "editor", "press", "auditor"],
   listar_agenda: ["admin", "press", "auditor"],
+  seleccion_semanal_agenda: ["admin", "editor", "press", "auditor"],
   crear_evento: ["admin", "press"],
   gestionar_acreditacion: ["admin", "press"],
   enviar_acreditacion: ["admin", "press"],
@@ -276,7 +278,17 @@ export const canUseTool = (
   if (!Object.hasOwn(toolScopes, name)) return false;
   if (grantedTools && !grantedTools.includes(name)) return false;
   const required = toolScopes[name]!;
-  if (!required.every((scope) => scopes.includes(scope) && canUseScope(actor, scope))) return false;
+  if (
+    !required.every(
+      (scope) =>
+        scopes.includes(scope) &&
+        // Editors may read the weekly selection because it contains only public event fields.
+        (name === "seleccion_semanal_agenda" && scope === "agenda:read" && hasAnyRole(actor, ["editor"])
+          ? true
+          : canUseScope(actor, scope)),
+    )
+  )
+    return false;
   const roles = restrictedTools[name];
   return !roles || hasAnyRole(actor, roles);
 };
