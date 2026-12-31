@@ -158,7 +158,9 @@ test("UI y MCP aplican permisos vigentes por workspace y límites del grant", as
   assert.ok(forbidden.body?.result?.isError || forbidden.status >= 400 || !forbidden.body?.result);
   assert.equal(canUseTool(userForWorkspace(user)!, ["notes:read"], "future_tool"), false);
   user.workspaceAccess!["workspace-a"] = { roles: ["auditor"], permissions: [] };
-  assert.equal((await ui(web, "/api/content")).status, 401);
+  // The web access token is an identity/session credential; role changes in the
+  // directory take effect immediately without forcing the user to log in again.
+  assert.equal((await ui(web, "/api/content")).status, 200);
   const auditorWeb = issueAccessToken(userForWorkspace(user)!);
   assert.equal((await ui(auditorWeb, "/api/content")).status, 200);
   assert.equal((await ui(auditorWeb, "/api/content", "POST")).status, 403);

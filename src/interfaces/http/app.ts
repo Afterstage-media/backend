@@ -45,11 +45,19 @@ import {
   auditMiddleware,
   authenticateUser,
   actorFromRequest,
+  clearRefreshCookie,
   clearAuthCookie,
+  createBrowserSession,
+  createDistributedLoginRateLimit,
   configureUserDirectory,
   decryptAuthSecret,
+  getRefreshTokenFromRequest,
   getAuthEncryptionPublicKey,
-  issueAccessToken,
+  listBrowserSessions,
+  requireSameOriginForCookieAuth,
+  revokeBrowserSession,
+  rotateBrowserSession,
+  setRefreshCookie,
   setAuthCookie,
   hashPassword,
   RateLimiter,
@@ -59,6 +67,7 @@ import {
   requireRole,
   requirePermission,
   requireSecureTransport,
+  userForWorkspace,
   hasPermission,
   securityHeaders,
   type ManagedUser,
@@ -523,6 +532,15 @@ export const createApp = async (
   app.use(new RateLimiter().middleware);
   app.use(auditMiddleware);
   app.use(cors({ origin: origins.length ? origins : false }));
+  const trustedOrigins = [...origins];
+  if (process.env.PUBLIC_BASE_URL) {
+    try {
+      trustedOrigins.push(new URL(process.env.PUBLIC_BASE_URL).origin);
+    } catch {
+      // Invalid public URLs are rejected by the routes that require them.
+    }
+  }
+  app.use(requireSameOriginForCookieAuth(trustedOrigins));
   app.post(
     "/api/inbound/email",
     express.raw({ type: "application/json", limit: process.env.JSON_BODY_LIMIT ?? "32mb" }),
@@ -747,20 +765,116 @@ export const createApp = async (
     (request, response) => response.json({ user: (request as typeof request & { actor?: unknown }).actor }),
   );
   app.get("/api/auth/session", async (request, response) => {
-    response.json({ user: (await actorFromRequest(request)) ?? null });
+    const actor = await actorFromRequest(request);
+    response.json({ user: actor ?? null, needsRefresh: Boolean(actor && !actor.sessionId) });
   });
   app.post("/api/auth/logout", async (request, response) => {
     try {
       await revokeSessionFromRequest(request);
       clearAuthCookie(response);
+      clearRefreshCookie(response);
       response.status(204).end();
     } catch (error) {
       clearAuthCookie(response);
+      clearRefreshCookie(response);
       log("error", "auth_session_revocation_failed", {
         errorType: error instanceof Error ? error.name : "UnknownError",
         correlationId: (request as typeof request & { correlationId?: string }).correlationId,
       });
       response.status(503).json({ error: "No se pudo confirmar el cierre de sesión. Volvé a intentarlo." });
+    }
+  });
+  app.post("/api/auth/refresh", requireSecureTransport, async (request, response) => {
+    const refreshToken = getRefreshTokenFromRequest(request);
+    if (!refreshToken) {
+      const legacyActor = await actorFromRequest(request);
+      if (legacyActor && !legacyActor.sessionId && users?.findActiveUser) {
+        const user = userForWorkspace(await users.findActiveUser(legacyActor.id));
+        if (user) {
+          const session = await createBrowserSession(user, request.get("user-agent"));
+          setAuthCookie(response, session.accessToken);
+          setRefreshCookie(response, session.refreshToken, session.session.expiresAt);
+          response.json({ ok: true, migrated: true });
+          return;
+        }
+      }
+      clearAuthCookie(response);
+      clearRefreshCookie(response);
+      response.status(401).json({ error: "La sesión venció. Volvé a iniciar sesión." });
+      return;
+    }
+    try {
+      const rotated = await rotateBrowserSession(refreshToken);
+      if (rotated.status === "recent-replay") {
+        response.status(409).json({ error: "La sesión se está renovando. Reintentá la solicitud." });
+        return;
+      }
+      if (rotated.status !== "rotated" || !rotated.accessToken || !rotated.refreshToken || !rotated.session) {
+        clearAuthCookie(response);
+        clearRefreshCookie(response);
+        response.status(401).json({ error: "La sesión venció. Volvé a iniciar sesión." });
+        return;
+      }
+      setAuthCookie(response, rotated.accessToken);
+      setRefreshCookie(response, rotated.refreshToken, rotated.session.expiresAt);
+      response.json({ ok: true });
+    } catch (error) {
+      log("error", "auth_session_refresh_failed", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+        correlationId: (request as typeof request & { correlationId?: string }).correlationId,
+      });
+      response.status(503).json({ error: "No se pudo renovar la sesión. Volvé a intentar." });
+    }
+  });
+  app.get("/api/auth/sessions", async (request, response) => {
+    const actor = await actorFromRequest(request);
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    try {
+      const sessions = await listBrowserSessions(actor.id);
+      response.json({
+        sessions: sessions.map((session) => ({
+          id: session.id,
+          deviceLabel: session.deviceLabel ?? "Navegador web",
+          createdAt: session.createdAt,
+          lastRefreshedAt: session.lastRefreshedAt,
+          expiresAt: session.expiresAt,
+          current: session.id === actor.sessionId,
+        })),
+      });
+    } catch (error) {
+      log("error", "auth_sessions_read_failed", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+        correlationId: (request as typeof request & { correlationId?: string }).correlationId,
+      });
+      response.status(503).json({ error: "No se pudieron cargar las sesiones" });
+    }
+  });
+  app.delete("/api/auth/sessions/:id", async (request, response) => {
+    const actor = await actorFromRequest(request);
+    if (!actor) {
+      response.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    try {
+      const revoked = await revokeBrowserSession(actor.id, String(request.params.id));
+      if (!revoked) {
+        response.status(404).json({ error: "La sesión no existe" });
+        return;
+      }
+      if (actor.sessionId === request.params.id) {
+        clearAuthCookie(response);
+        clearRefreshCookie(response);
+      }
+      response.status(204).end();
+    } catch (error) {
+      log("error", "auth_session_revoke_failed", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+        correlationId: (request as typeof request & { correlationId?: string }).correlationId,
+      });
+      response.status(503).json({ error: "No se pudo cerrar la sesión" });
     }
   });
   app.get("/api/auth/public-key", (_request, response) => response.json(getAuthEncryptionPublicKey()));
@@ -858,8 +972,8 @@ export const createApp = async (
     }
     response.json({ message: "Contraseña actualizada" });
   });
-  const loginRateLimit = new RateLimiter(10, 60_000).middleware;
-  app.post("/api/auth/login", loginRateLimit, requireSecureTransport, async (request, response) => {
+  const loginRateLimit = createDistributedLoginRateLimit(users);
+  app.post("/api/auth/login", requireSecureTransport, loginRateLimit, async (request, response) => {
     if (!process.env.JWT_SECRET) {
       response.status(503).json({ error: "El login no está configurado" });
       return;
@@ -883,8 +997,9 @@ export const createApp = async (
       response.status(401).json({ error: "Credenciales inválidas" });
       return;
     }
-    const accessToken = issueAccessToken(user);
-    setAuthCookie(response, accessToken);
+    const session = await createBrowserSession(user, request.get("user-agent"));
+    setAuthCookie(response, session.accessToken);
+    setRefreshCookie(response, session.refreshToken, session.session.expiresAt);
     response.json({
       user: {
         id: user.id,
@@ -893,7 +1008,7 @@ export const createApp = async (
       },
     });
   });
-  app.post("/api/auth/register", loginRateLimit, requireSecureTransport, async (request, response) => {
+  app.post("/api/auth/register", requireSecureTransport, loginRateLimit, async (request, response) => {
     const input = z
       .object({
         email: z.string().trim().toLowerCase().email().max(180),
@@ -919,8 +1034,9 @@ export const createApp = async (
     const passwordHash = await hashPassword(password);
     try {
       const user = await users.createCollaborator(input.email, passwordHash);
-      const accessToken = issueAccessToken(user);
-      setAuthCookie(response, accessToken);
+      const session = await createBrowserSession(user, request.get("user-agent"));
+      setAuthCookie(response, session.accessToken);
+      setRefreshCookie(response, session.refreshToken, session.session.expiresAt);
       response.status(201).json({
         user: { id: user.id, roles: user.roles, permissions: user.permissions },
       });

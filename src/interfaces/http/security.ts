@@ -22,7 +22,28 @@ export const permissionNames = [
   "instagram:delete",
 ] as const;
 export type Permission = (typeof permissionNames)[number];
-export type Actor = { id: string; roles: Role[]; permissions: Permission[] };
+export type Actor = { id: string; roles: Role[]; permissions: Permission[]; sessionId?: string };
+
+export type AuthSession = {
+  id: string;
+  userId: string;
+  workspace: string;
+  sessionVersion: number;
+  createdAt: string;
+  lastRefreshedAt: string;
+  expiresAt: string;
+  refreshTokenHash: string;
+  usedRefreshTokenHashes: string[];
+  rotatedAt?: string;
+  revokedAt?: string;
+  deviceLabel?: string;
+};
+
+export type RefreshRotationResult =
+  | { status: "rotated"; session: AuthSession }
+  | { status: "recent-replay"; session: AuthSession }
+  | { status: "replayed"; session: AuthSession }
+  | { status: "invalid" };
 
 export type ActiveUser = {
   id: string;
@@ -78,6 +99,22 @@ export type UserDirectory = {
   ) => Promise<ManagedUser | undefined>;
   isSessionRevoked?: (userId: string, jti: string) => Promise<boolean>;
   revokeSession?: (userId: string, jti: string, expiresAt: Date) => Promise<void>;
+  createAuthSession?: (session: AuthSession) => Promise<void>;
+  getAuthSession?: (sessionId: string) => Promise<AuthSession | undefined>;
+  rotateAuthSession?: (
+    refreshTokenHash: string,
+    nextRefreshTokenHash: string,
+    now: Date,
+    replayGraceMs: number,
+  ) => Promise<RefreshRotationResult>;
+  revokeAuthSession?: (userId: string, sessionId: string, now: Date) => Promise<boolean>;
+  listAuthSessions?: (userId: string, now: Date) => Promise<AuthSession[]>;
+  consumeRateLimit?: (
+    bucket: string,
+    limit: number,
+    windowMs: number,
+    now: Date,
+  ) => Promise<{ allowed: boolean; retryAfterSeconds: number; remaining: number }>;
 };
 const passwordCost = 16384;
 const passwordBlockSize = 8;
@@ -144,13 +181,16 @@ export const verifyPassword = async (password: string, encoded: string): Promise
 
 const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 export const authCookieName = "afterstage_session";
+export const refreshCookieName = "afterstage_refresh";
+export const authRefreshTtlSeconds = 3 * 24 * 60 * 60;
+const authSessionReplayGraceMs = 15_000;
 
 const accessTokenTtlSeconds = (): number => {
   const configuredTtl = Number(process.env.JWT_ACCESS_TTL_SECONDS ?? 900);
-  return Number.isFinite(configuredTtl) ? Math.max(300, configuredTtl) : 900;
+  return Number.isFinite(configuredTtl) ? Math.min(900, Math.max(300, configuredTtl)) : 900;
 };
 
-export const issueAccessToken = (user: ActiveUser): string => {
+export const issueAccessToken = (user: ActiveUser, sessionId?: string): string => {
   const secret = process.env.JWT_SECRET;
   if (!secret) throw new Error("JWT_SECRET no está configurado");
   const now = Math.floor(Date.now() / 1000);
@@ -160,11 +200,10 @@ export const issueAccessToken = (user: ActiveUser): string => {
   const header = jwtPart({ alg: "HS256", typ: "JWT" });
   const payload = jwtPart({
     sub: user.id,
-    roles: user.roles,
-    permissions: user.permissions,
     sessionVersion: user.sessionVersion ?? 0,
     workspace: workspaceId(),
     jti: randomBytes(24).toString("base64url"),
+    ...(sessionId ? { sid: sessionId } : {}),
     iat: now,
     exp: now + ttl,
     iss: issuer,
@@ -224,10 +263,9 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
       nbf?: unknown;
       iss?: unknown;
       aud?: unknown;
-      roles?: unknown;
-      permissions?: unknown;
       sessionVersion?: unknown;
       jti?: unknown;
+      sid?: unknown;
       workspace?: unknown;
     };
     if (
@@ -236,7 +274,8 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
       typeof claims.sub !== "string" ||
       !claims.sub ||
       typeof claims.jti !== "string" ||
-      !claims.jti
+      !claims.jti ||
+      (claims.sid !== undefined && (typeof claims.sid !== "string" || !claims.sid))
     )
       return undefined;
     const expected = createHmac("sha256", secret).update(`${parts[0]}.${parts[1]}`).digest("base64url");
@@ -258,30 +297,42 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
     if (!(claims.aud === expectedAudience || (Array.isArray(claims.aud) && claims.aud.includes(expectedAudience))))
       return undefined;
     let user: ActiveUser | undefined;
+    const tokenWorkspace = (claims.workspace ?? "afterstage") as string;
     try {
       user = userForWorkspace(await userDirectory?.findActiveUser(claims.sub));
       if (user) {
-        if (!userDirectory?.isSessionRevoked && process.env.NODE_ENV === "production")
+        if (claims.sid !== undefined) {
+          if (!userDirectory?.getAuthSession && process.env.NODE_ENV === "production")
+            throw new SessionVerificationUnavailable();
+          const session = userDirectory?.getAuthSession
+            ? await userDirectory.getAuthSession(claims.sid as string)
+            : process.env.NODE_ENV === "production"
+              ? undefined
+              : getActiveTransientSession(claims.sid as string);
+          if (
+            !session ||
+            session.userId !== user.id ||
+            session.workspace !== tokenWorkspace ||
+            session.sessionVersion !== (user.sessionVersion ?? 0)
+          )
+            return undefined;
+        } else if (!userDirectory?.isSessionRevoked && process.env.NODE_ENV === "production") {
           throw new SessionVerificationUnavailable();
-        if (userDirectory?.isSessionRevoked && (await userDirectory.isSessionRevoked(user.id, claims.jti)))
+        } else if (userDirectory?.isSessionRevoked && (await userDirectory.isSessionRevoked(user.id, claims.jti))) {
           return undefined;
+        }
       }
     } catch {
       throw new SessionVerificationUnavailable();
     }
     if (!user || user.active === false) return undefined;
     if ((claims.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) return undefined;
-    if (
-      !Array.isArray(claims.roles) ||
-      JSON.stringify([...claims.roles].sort()) !== JSON.stringify([...user.roles].sort())
-    )
-      return undefined;
-    if (
-      !Array.isArray(claims.permissions) ||
-      JSON.stringify([...claims.permissions].sort()) !== JSON.stringify([...user.permissions].sort())
-    )
-      return undefined;
-    return { id: user.id, roles: user.roles, permissions: user.permissions };
+    return {
+      id: user.id,
+      roles: user.roles,
+      permissions: user.permissions,
+      ...(typeof claims.sid === "string" ? { sessionId: claims.sid } : {}),
+    };
   } catch (error) {
     if (error instanceof SessionVerificationUnavailable) throw error;
     return undefined;
@@ -322,7 +373,12 @@ export const revokeSessionFromRequest = async (request: Request): Promise<void> 
   if (!actor) return;
   const parts = token.split(".");
   if (parts.length !== 3) return;
-  const claims = decodePart(parts[1]!) as { jti?: unknown; exp?: unknown };
+  const claims = decodePart(parts[1]!) as { jti?: unknown; exp?: unknown; sid?: unknown };
+  if (typeof claims.sid === "string") {
+    const revoked = await revokeBrowserSession(actor.id, claims.sid);
+    if (!revoked) throw new SessionVerificationUnavailable();
+    return;
+  }
   if (typeof claims.jti !== "string" || typeof claims.exp !== "number" || !userDirectory?.revokeSession)
     throw new SessionVerificationUnavailable();
   try {
@@ -332,6 +388,9 @@ export const revokeSessionFromRequest = async (request: Request): Promise<void> 
   }
 };
 
+export const getRefreshTokenFromRequest = (request: Request): string | undefined =>
+  cookieValue(request, refreshCookieName);
+
 export const setAuthCookie = (response: Response, token: string): void => {
   response.setHeader(
     "Set-Cookie",
@@ -339,8 +398,269 @@ export const setAuthCookie = (response: Response, token: string): void => {
   );
 };
 
+export const setRefreshCookie = (response: Response, token: string, expiresAt: string): void => {
+  const remaining = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+  response.append(
+    "Set-Cookie",
+    `${refreshCookieName}=${encodeURIComponent(token)}; Path=/api/auth/refresh; HttpOnly; Secure; SameSite=Lax; Max-Age=${remaining}`,
+  );
+};
+
 export const clearAuthCookie = (response: Response): void => {
   response.setHeader("Set-Cookie", `${authCookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+};
+
+export const clearRefreshCookie = (response: Response): void => {
+  response.append(
+    "Set-Cookie",
+    `${refreshCookieName}=; Path=/api/auth/refresh; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
+  );
+};
+
+const refreshTokenHash = (token: string): string => createHash("sha256").update(token).digest("base64url");
+
+const sessionDeviceLabel = (userAgent: string | undefined): string | undefined => {
+  if (!userAgent) return undefined;
+  const browser = /Edg\//.test(userAgent)
+    ? "Edge"
+    : /Firefox\//.test(userAgent)
+      ? "Firefox"
+      : /Chrome\//.test(userAgent)
+        ? "Chrome"
+        : /Safari\//.test(userAgent)
+          ? "Safari"
+          : "Navegador";
+  const platform = /Android/i.test(userAgent)
+    ? "Android"
+    : /iPhone|iPad/i.test(userAgent)
+      ? "iOS"
+      : /Windows/i.test(userAgent)
+        ? "Windows"
+        : /Mac OS/i.test(userAgent)
+          ? "macOS"
+          : /Linux/i.test(userAgent)
+            ? "Linux"
+            : "Web";
+  return `${browser} · ${platform}`;
+};
+
+const transientSessions = new Map<string, AuthSession>();
+
+const getActiveTransientSession = (sessionId: string): AuthSession | undefined => {
+  const session = transientSessions.get(sessionId);
+  if (!session || session.revokedAt || new Date(session.expiresAt).getTime() <= Date.now()) return undefined;
+  return session;
+};
+
+const persistSession = async (session: AuthSession): Promise<void> => {
+  if (userDirectory?.createAuthSession) {
+    await userDirectory.createAuthSession(session);
+    return;
+  }
+  if (process.env.NODE_ENV === "production") throw new SessionVerificationUnavailable();
+  transientSessions.set(session.id, session);
+};
+
+export const createBrowserSession = async (
+  user: ActiveUser,
+  userAgent?: string,
+): Promise<{ session: AuthSession; accessToken: string; refreshToken: string }> => {
+  const now = new Date();
+  const refreshToken = randomBytes(32).toString("base64url");
+  const session: AuthSession = {
+    id: randomUUID(),
+    userId: user.id,
+    workspace: workspaceId(),
+    sessionVersion: user.sessionVersion ?? 0,
+    createdAt: now.toISOString(),
+    lastRefreshedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + authRefreshTtlSeconds * 1000).toISOString(),
+    refreshTokenHash: refreshTokenHash(refreshToken),
+    usedRefreshTokenHashes: [],
+    ...(userAgent ? { deviceLabel: sessionDeviceLabel(userAgent) } : {}),
+  };
+  await persistSession(session);
+  return { session, accessToken: issueAccessToken(user, session.id), refreshToken };
+};
+
+export const rotateBrowserSession = async (
+  token: string,
+): Promise<{
+  status: RefreshRotationResult["status"];
+  session?: AuthSession;
+  accessToken?: string;
+  refreshToken?: string;
+}> => {
+  const nextRefreshToken = randomBytes(32).toString("base64url");
+  const now = new Date();
+  let result: RefreshRotationResult;
+  if (userDirectory?.rotateAuthSession) {
+    result = await userDirectory.rotateAuthSession(
+      refreshTokenHash(token),
+      refreshTokenHash(nextRefreshToken),
+      now,
+      authSessionReplayGraceMs,
+    );
+  } else if (process.env.NODE_ENV === "production") {
+    throw new SessionVerificationUnavailable();
+  } else {
+    const hash = refreshTokenHash(token);
+    const session = [...transientSessions.values()].find(
+      (candidate) =>
+        !candidate.revokedAt &&
+        new Date(candidate.expiresAt).getTime() > now.getTime() &&
+        candidate.refreshTokenHash === hash,
+    );
+    if (session) {
+      const rotated: AuthSession = {
+        ...session,
+        usedRefreshTokenHashes: [...session.usedRefreshTokenHashes, session.refreshTokenHash],
+        refreshTokenHash: refreshTokenHash(nextRefreshToken),
+        lastRefreshedAt: now.toISOString(),
+        rotatedAt: now.toISOString(),
+      };
+      transientSessions.set(rotated.id, rotated);
+      result = { status: "rotated", session: rotated };
+    } else {
+      const replayed = [...transientSessions.values()].find(
+        (candidate) =>
+          !candidate.revokedAt &&
+          new Date(candidate.expiresAt).getTime() > now.getTime() &&
+          candidate.usedRefreshTokenHashes.includes(hash),
+      );
+      if (!replayed) result = { status: "invalid" };
+      else if (replayed.rotatedAt && now.getTime() - new Date(replayed.rotatedAt).getTime() <= authSessionReplayGraceMs)
+        result = { status: "recent-replay", session: replayed };
+      else {
+        const revoked = { ...replayed, revokedAt: now.toISOString() };
+        transientSessions.set(revoked.id, revoked);
+        result = { status: "replayed", session: revoked };
+      }
+    }
+  }
+  if (result.status !== "rotated") return result;
+  const user = userForWorkspace(await userDirectory?.findActiveUser(result.session.userId));
+  if (
+    !user ||
+    result.session.workspace !== workspaceId() ||
+    (user.sessionVersion ?? 0) !== result.session.sessionVersion
+  ) {
+    await userDirectory?.revokeAuthSession?.(result.session.userId, result.session.id, now);
+    transientSessions.delete(result.session.id);
+    return { status: "invalid" };
+  }
+  return {
+    status: "rotated",
+    session: result.session,
+    accessToken: issueAccessToken(user, result.session.id),
+    refreshToken: nextRefreshToken,
+  };
+};
+
+export const revokeBrowserSession = async (userId: string, sessionId: string): Promise<boolean> => {
+  const now = new Date();
+  if (userDirectory?.revokeAuthSession) return userDirectory.revokeAuthSession(userId, sessionId, now);
+  if (process.env.NODE_ENV === "production") throw new SessionVerificationUnavailable();
+  const session = transientSessions.get(sessionId);
+  if (!session || session.userId !== userId) return false;
+  transientSessions.delete(sessionId);
+  return true;
+};
+
+export const listBrowserSessions = async (userId: string): Promise<AuthSession[]> => {
+  const now = new Date();
+  if (userDirectory?.listAuthSessions) return userDirectory.listAuthSessions(userId, now);
+  if (process.env.NODE_ENV === "production") throw new SessionVerificationUnavailable();
+  return [...transientSessions.values()].filter(
+    (session) => session.userId === userId && new Date(session.expiresAt).getTime() > now.getTime(),
+  );
+};
+
+export const createDistributedLoginRateLimit = (users?: UserDirectory): RequestHandler => {
+  const local = new RateLimiter(10, 60_000);
+  return async (request, response, next) => {
+    const store = users?.consumeRateLimit;
+    if (!store) {
+      if (process.env.NODE_ENV === "production") {
+        response.status(503).json({ error: "La protección de acceso no está disponible" });
+        return;
+      }
+      local.middleware(request, response, next);
+      return;
+    }
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      response.status(503).json({ error: "La protección de acceso no está disponible" });
+      return;
+    }
+    const now = new Date();
+    const identifier = String(
+      (request.body as { identifier?: unknown; email?: unknown } | undefined)?.identifier ??
+        (request.body as { email?: unknown } | undefined)?.email ??
+        "",
+    )
+      .trim()
+      .toLowerCase();
+    const ip = request.ip ?? "unknown";
+    const inputs = [
+      { value: `ip:${ip}`, limit: 10, windowMs: 60_000 },
+      ...(identifier ? [{ value: `account:${identifier}`, limit: 50, windowMs: 15 * 60_000 }] : []),
+    ];
+    try {
+      const results = await Promise.all(
+        inputs.map(({ value, limit, windowMs }) => {
+          const bucket = createHmac("sha256", secret)
+            .update(`afterstage:login-rate-limit:v1:${value}`)
+            .digest("base64url");
+          return store.call(users, bucket, limit, windowMs, now);
+        }),
+      );
+      const blocked = results.filter((result) => !result.allowed);
+      response.setHeader("X-RateLimit-Limit", Math.min(...inputs.map((input) => input.limit)));
+      response.setHeader("X-RateLimit-Remaining", Math.min(...results.map((result) => result.remaining)));
+      if (blocked.length) {
+        const retryAfter = Math.max(...blocked.map((result) => result.retryAfterSeconds));
+        response.setHeader("Retry-After", retryAfter);
+        response.status(429).json({ error: "Demasiados intentos. Volvé a intentar más tarde." });
+        return;
+      }
+      next();
+    } catch (error) {
+      log("error", "auth_rate_limit_unavailable", {
+        correlationId: (request as Request & { correlationId?: string }).correlationId,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
+      response.status(503).json({ error: "La protección de acceso no está disponible" });
+    }
+  };
+};
+
+export const requireSameOriginForCookieAuth = (allowedOrigins: readonly string[]): RequestHandler => {
+  const configuredOrigins = new Set(allowedOrigins);
+  return (request, response, next) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      next();
+      return;
+    }
+    const authorization = request.get("authorization");
+    if (authorization?.match(/^Bearer\s+\S+$/i)) {
+      next();
+      return;
+    }
+    const hasAuthCookie = Boolean(cookieValue(request, authCookieName) || cookieValue(request, refreshCookieName));
+    const isAuthEndpoint = request.path.startsWith("/api/auth/");
+    if (!hasAuthCookie && !isAuthEndpoint) {
+      next();
+      return;
+    }
+    const origin = request.get("origin");
+    const requestOrigin = `${request.protocol}://${request.get("host")}`;
+    if (origin && (origin === requestOrigin || configuredOrigins.has(origin))) {
+      next();
+      return;
+    }
+    response.status(403).json({ error: "Solicitud no válida" });
+  };
 };
 
 export const hasAnyRole = (actor: Pick<Actor, "roles">, roles: readonly Role[]): boolean =>

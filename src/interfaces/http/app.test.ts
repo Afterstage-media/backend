@@ -101,10 +101,17 @@ test("rechaza login y registro sin HTTPS y no acepta contraseñas en claro", asy
 
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-secure-auth-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
+  const authUsers: UserDirectory = {
+    findActiveUser: async (id) => testUsers[id],
+    consumeRateLimit: async (_bucket, limit) => ({ allowed: true, retryAfterSeconds: 1, remaining: limit - 1 }),
+  };
   const app = await createApp(
     new ContentManager(new ContentStore(directory)),
     new PressManager(new PressStore(directory)),
+    undefined,
+    authUsers,
   );
+  context.after(() => configureUserDirectory({ findActiveUser: async (id) => testUsers[id] }));
   const encryptionKey = getAuthEncryptionPublicKey();
   const passwordCiphertext = publicEncrypt(
     {
@@ -117,10 +124,12 @@ test("rechaza login y registro sin HTTPS y no acepta contraseñas en claro", asy
     Buffer.from("no-se-envia"),
   ).toString("base64url");
   await withServer(app, async (base) => {
+    const httpOrigin = base;
+    const httpsOrigin = `https://${new URL(base).host}`;
     for (const route of ["login", "register"]) {
       const insecure = await fetch(`${base}/api/auth/${route}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Origin: httpOrigin },
         body: JSON.stringify({
           identifier: "redaccion",
           email: "redaccion@example.com",
@@ -133,14 +142,14 @@ test("rechaza login y registro sin HTTPS y no acepta contraseñas en claro", asy
 
       const cleartext = await fetch(`${base}/api/auth/${route}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+        headers: { "Content-Type": "application/json", Origin: httpsOrigin, "X-Forwarded-Proto": "https" },
         body: JSON.stringify({ identifier: "redaccion", email: "redaccion@example.com", password: "no-se-envia" }),
       });
       assert.equal(cleartext.status, 400);
 
       const encrypted = await fetch(`${base}/api/auth/${route}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+        headers: { "Content-Type": "application/json", Origin: httpsOrigin, "X-Forwarded-Proto": "https" },
         body: JSON.stringify({
           identifier: "redaccion",
           email: "redaccion@example.com",
@@ -150,6 +159,170 @@ test("rechaza login y registro sin HTTPS y no acepta contraseñas en claro", asy
       });
       assert.notEqual(encrypted.status, 400);
     }
+  });
+});
+
+test("rota sesiones de navegador, valida Origin y revoca el access al cerrar sesión", async (context) => {
+  const previous = {
+    nodeEnv: process.env.NODE_ENV,
+    trustProxy: process.env.TRUST_PROXY,
+    secret: process.env.JWT_SECRET,
+    uploadDir: process.env.UPLOAD_DIR,
+    mediaRoot: process.env.MEDIA_ROOT,
+  };
+  process.env.NODE_ENV = "production";
+  process.env.TRUST_PROXY = "true";
+  process.env.JWT_SECRET = "browser-session-integration-test-secret";
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-browser-session-"));
+  process.env.UPLOAD_DIR = path.join(directory, "uploads");
+  process.env.MEDIA_ROOT = path.join(directory, "media");
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  context.after(() => {
+    if (previous.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous.nodeEnv;
+    if (previous.trustProxy === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = previous.trustProxy;
+    if (previous.secret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previous.secret;
+    if (previous.uploadDir === undefined) delete process.env.UPLOAD_DIR;
+    else process.env.UPLOAD_DIR = previous.uploadDir;
+    if (previous.mediaRoot === undefined) delete process.env.MEDIA_ROOT;
+    else process.env.MEDIA_ROOT = previous.mediaRoot;
+    configureUserDirectory({ findActiveUser: async (id) => testUsers[id] });
+  });
+
+  const passwordHash = await hashPassword("clave-de-prueba-segura-2026");
+  const user: ActiveUser = {
+    id: "browser-session-user",
+    roles: ["editor"],
+    permissions: [],
+    active: true,
+    sessionVersion: 0,
+  };
+  const sessions = new Map<string, import("./security.js").AuthSession>();
+  const users: UserDirectory = {
+    findActiveUser: async (id) => (id === user.id ? user : undefined),
+    findByIdentifier: async (identifier) =>
+      identifier === "sesiones@example.test" ? { ...user, email: identifier, passwordHash } : undefined,
+    createAuthSession: async (session) => {
+      sessions.set(session.id, session);
+    },
+    getAuthSession: async (id) => {
+      const session = sessions.get(id);
+      return session && !session.revokedAt && new Date(session.expiresAt) > new Date() ? session : undefined;
+    },
+    rotateAuthSession: async (oldHash, nextHash, now, graceMs) => {
+      const current = [...sessions.values()].find(
+        (session) => session.refreshTokenHash === oldHash && !session.revokedAt && new Date(session.expiresAt) > now,
+      );
+      if (current) {
+        const rotated = {
+          ...current,
+          usedRefreshTokenHashes: [...current.usedRefreshTokenHashes, oldHash],
+          refreshTokenHash: nextHash,
+          lastRefreshedAt: now.toISOString(),
+          rotatedAt: now.toISOString(),
+        };
+        sessions.set(current.id, rotated);
+        return { status: "rotated", session: rotated };
+      }
+      const replay = [...sessions.values()].find((session) => session.usedRefreshTokenHashes.includes(oldHash));
+      if (!replay || replay.revokedAt) return { status: "invalid" };
+      if (replay.rotatedAt && now.getTime() - new Date(replay.rotatedAt).getTime() <= graceMs)
+        return { status: "recent-replay", session: replay };
+      const revoked = { ...replay, revokedAt: now.toISOString() };
+      sessions.set(replay.id, revoked);
+      return { status: "replayed", session: revoked };
+    },
+    revokeAuthSession: async (userId, id, now) => {
+      const session = sessions.get(id);
+      if (!session || session.userId !== userId || session.revokedAt) return false;
+      sessions.set(id, { ...session, revokedAt: now.toISOString() });
+      return true;
+    },
+    listAuthSessions: async (userId, now) =>
+      [...sessions.values()].filter(
+        (session) => session.userId === userId && !session.revokedAt && new Date(session.expiresAt) > now,
+      ),
+    consumeRateLimit: async (_bucket, limit) => ({ allowed: true, retryAfterSeconds: 1, remaining: limit - 1 }),
+  };
+  const app = await createApp(
+    new ContentManager(new ContentStore(directory)),
+    new PressManager(new PressStore(directory)),
+    undefined,
+    users,
+  );
+  const encryptionKey = getAuthEncryptionPublicKey();
+  const passwordCiphertext = publicEncrypt(
+    {
+      key: Buffer.from(encryptionKey.publicKey, "base64url"),
+      format: "der",
+      type: "spki",
+      padding: constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha256",
+    },
+    Buffer.from("clave-de-prueba-segura-2026"),
+  ).toString("base64url");
+  await withServer(app, async (base) => {
+    const origin = `https://${new URL(base).host}`;
+    const transport = { Origin: origin, "X-Forwarded-Proto": "https" };
+    const login = await fetch(`${base}/api/auth/login`, {
+      method: "POST",
+      headers: { ...transport, "Content-Type": "application/json" },
+      body: JSON.stringify({ identifier: "sesiones@example.test", keyId: encryptionKey.keyId, passwordCiphertext }),
+    });
+    assert.equal(login.status, 200);
+    const loginCookies = login.headers.getSetCookie();
+    const accessCookie = loginCookies.find((value) => value.startsWith("afterstage_session="));
+    const refreshCookie = loginCookies.find((value) => value.startsWith("afterstage_refresh="));
+    assert.ok(accessCookie);
+    assert.ok(refreshCookie);
+    assert.match(accessCookie, /HttpOnly/);
+    assert.match(accessCookie, /Secure/);
+    assert.match(accessCookie, /SameSite=Lax/);
+    assert.match(refreshCookie, /Path=\/api\/auth\/refresh/);
+    const accessPair = accessCookie.split(";")[0]!;
+    const refreshPair = refreshCookie.split(";")[0]!;
+    const sessionId = JSON.parse(
+      await (await fetch(`${base}/api/auth/session`, { headers: { Cookie: accessPair } })).text(),
+    ).user.sessionId;
+    assert.equal(
+      (await (await fetch(`${base}/api/auth/sessions`, { headers: { Cookie: accessPair } })).json()).sessions[0]
+        .current,
+      true,
+    );
+
+    const csrfRejected = await fetch(`${base}/api/auth/refresh`, {
+      method: "POST",
+      headers: {
+        Cookie: `${accessPair}; ${refreshPair}`,
+        Origin: "https://attacker.example",
+        "X-Forwarded-Proto": "https",
+      },
+    });
+    assert.equal(csrfRejected.status, 403);
+    assert.equal(sessions.get(sessionId)?.revokedAt, undefined);
+
+    const refreshed = await fetch(`${base}/api/auth/refresh`, {
+      method: "POST",
+      headers: { ...transport, Cookie: `${accessPair}; ${refreshPair}` },
+    });
+    assert.equal(refreshed.status, 200);
+    const refreshedCookies = refreshed.headers.getSetCookie();
+    const nextAccess = refreshedCookies.find((value) => value.startsWith("afterstage_session="));
+    const nextRefresh = refreshedCookies.find((value) => value.startsWith("afterstage_refresh="));
+    assert.ok(nextAccess);
+    assert.ok(nextRefresh);
+    assert.notEqual(nextRefresh.split(";")[0], refreshPair);
+
+    const logout = await fetch(`${base}/api/auth/logout`, {
+      method: "POST",
+      headers: { ...transport, Cookie: nextAccess.split(";")[0]! },
+    });
+    assert.equal(logout.status, 204);
+    const afterLogout = await fetch(`${base}/api/auth/me`, { headers: { Cookie: nextAccess.split(";")[0]! } });
+    assert.equal(afterLogout.status, 401);
+    assert.ok(sessions.get(sessionId)?.revokedAt);
   });
 });
 
@@ -189,7 +362,11 @@ test("ofrece recuperación de acceso sin revelar si el email existe", async (con
   await withServer(app, async (base) => {
     const response = await fetch(`${base}/api/auth/recover`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://afterstage.test",
+        "X-Forwarded-Proto": "https",
+      },
       body: JSON.stringify({ email: user.email }),
     });
     assert.equal(response.status, 200);

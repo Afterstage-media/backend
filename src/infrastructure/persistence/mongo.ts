@@ -1,5 +1,5 @@
 import { regularFeedOccupant, regularFeedDay } from "../../domain/content/instagram-daily-quota.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { publicationReadyEventFor, publicationRevisionFor } from "../../domain/content/publication-events.js";
 import { MongoClient, type Collection, type Db } from "mongodb";
 import { ContentManager } from "../../application/content-manager.js";
@@ -36,9 +36,11 @@ import type { DirectoryRepository } from "./directory-store.js";
 import type { DirectoryInput, DirectoryItem, DirectoryPatch } from "../../domain/directory/types.js";
 import {
   workspaceId,
+  type AuthSession,
   type ActiveUser,
   type ManagedUser,
   type ManagedUserInput,
+  type RefreshRotationResult,
   type UserDirectory,
 } from "../../interfaces/http/security.js";
 import { MongoMonetizationStore } from "./monetization-store.js";
@@ -1128,6 +1130,8 @@ export class MongoUserDirectory implements UserDirectory {
   constructor(
     private readonly collection: Collection<MongoRecord>,
     private readonly revokedSessions: Collection<MongoRecord>,
+    private readonly authSessions: Collection<MongoRecord>,
+    private readonly rateLimits: Collection<MongoRecord>,
   ) {}
   async init() {
     await Promise.all([
@@ -1135,7 +1139,138 @@ export class MongoUserDirectory implements UserDirectory {
       this.collection.createIndex({ username: 1 }, { unique: true, sparse: true }),
       this.collection.createIndex({ email: 1 }, { unique: true, sparse: true }),
       this.revokedSessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      this.authSessions.createIndex({ expiresAtAt: 1 }, { expireAfterSeconds: 0 }),
+      this.authSessions.createIndex({ refreshTokenHash: 1 }, { unique: true }),
+      this.authSessions.createIndex({ usedRefreshTokenHashes: 1 }),
+      this.authSessions.createIndex({ userId: 1, expiresAtAt: 1 }),
+      this.rateLimits.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     ]);
+  }
+
+  async createAuthSession(session: AuthSession): Promise<void> {
+    await this.authSessions.insertOne({
+      _id: session.id,
+      ...session,
+      expiresAtAt: new Date(session.expiresAt),
+    });
+  }
+
+  async getAuthSession(sessionId: string): Promise<AuthSession | undefined> {
+    const document = await this.authSessions.findOne({
+      _id: sessionId,
+      expiresAtAt: { $gt: new Date() },
+      revokedAt: { $exists: false },
+    });
+    if (!document) return undefined;
+    const { _id: _ignored, expiresAtAt: _expiresAtAt, ...value } = document;
+    return { ...value, id: String(_ignored) } as unknown as AuthSession;
+  }
+
+  async rotateAuthSession(
+    refreshTokenHash: string,
+    nextRefreshTokenHash: string,
+    now: Date,
+    replayGraceMs: number,
+  ): Promise<RefreshRotationResult> {
+    const current = await this.authSessions.findOneAndUpdate(
+      {
+        refreshTokenHash,
+        expiresAtAt: { $gt: now },
+        revokedAt: { $exists: false },
+      },
+      {
+        $set: {
+          refreshTokenHash: nextRefreshTokenHash,
+          lastRefreshedAt: now.toISOString(),
+          rotatedAt: now.toISOString(),
+        },
+        $addToSet: { usedRefreshTokenHashes: refreshTokenHash },
+      } as never,
+      { returnDocument: "after" },
+    );
+    if (current) {
+      const { _id: id, expiresAtAt: _expiresAtAt, ...value } = current;
+      return { status: "rotated", session: { ...value, id: String(id) } as unknown as AuthSession };
+    }
+
+    const previous = await this.authSessions.findOne({
+      usedRefreshTokenHashes: refreshTokenHash,
+      expiresAtAt: { $gt: now },
+      revokedAt: { $exists: false },
+    });
+    if (!previous) return { status: "invalid" };
+    const rotatedAt = new Date(String(previous.rotatedAt ?? "")).getTime();
+    const { _id: id, expiresAtAt: _expiresAtAt, ...value } = previous;
+    const session = { ...value, id: String(id) } as unknown as AuthSession;
+    if (Number.isFinite(rotatedAt) && now.getTime() - rotatedAt <= replayGraceMs)
+      return { status: "recent-replay", session };
+
+    const revoked = await this.authSessions.updateOne(
+      {
+        _id: id,
+        usedRefreshTokenHashes: refreshTokenHash,
+        rotatedAt: previous.rotatedAt,
+        revokedAt: { $exists: false },
+      },
+      { $set: { revokedAt: now.toISOString() } },
+    );
+    return revoked.modifiedCount
+      ? { status: "replayed", session: { ...session, revokedAt: now.toISOString() } }
+      : { status: "invalid" };
+  }
+
+  async revokeAuthSession(userId: string, sessionId: string, now: Date): Promise<boolean> {
+    const result = await this.authSessions.updateOne(
+      { _id: sessionId, userId, revokedAt: { $exists: false } },
+      { $set: { revokedAt: now.toISOString() } },
+    );
+    return result.matchedCount > 0;
+  }
+
+  async listAuthSessions(userId: string, now: Date): Promise<AuthSession[]> {
+    const documents = await this.authSessions
+      .find({ userId, expiresAtAt: { $gt: now }, revokedAt: { $exists: false } })
+      .sort({ lastRefreshedAt: -1 })
+      .limit(50)
+      .toArray();
+    return documents.map((document) => {
+      const { _id: id, expiresAtAt: _expiresAtAt, ...value } = document;
+      return { ...value, id: String(id) } as unknown as AuthSession;
+    });
+  }
+
+  async consumeRateLimit(
+    bucket: string,
+    limit: number,
+    windowMs: number,
+    now: Date,
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number; remaining: number }> {
+    const bucketId = createHash("sha256").update(bucket).digest("hex");
+    const windowStart = Math.floor(now.getTime() / windowMs) * windowMs;
+    const id = `${bucketId}:${windowStart}`;
+    const resetAt = windowStart + windowMs;
+    let document: MongoRecord | null;
+    try {
+      document = await this.rateLimits.findOneAndUpdate(
+        { _id: id },
+        {
+          $inc: { count: 1 },
+          $setOnInsert: { expiresAt: new Date(resetAt + windowMs), windowStart: new Date(windowStart) },
+        } as never,
+        { returnDocument: "after", upsert: true },
+      );
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      document = await this.rateLimits.findOneAndUpdate({ _id: id }, { $inc: { count: 1 } } as never, {
+        returnDocument: "after",
+      });
+    }
+    const count = Number(document?.count ?? 0);
+    return {
+      allowed: count <= limit,
+      retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now.getTime()) / 1000)),
+      remaining: Math.max(0, limit - count),
+    };
   }
   async isSessionRevoked(userId: string, jti: string): Promise<boolean> {
     return Boolean(
@@ -1446,6 +1581,8 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
   const users = new MongoUserDirectory(
     db.collection<MongoRecord>("users"),
     db.collection<MongoRecord>("auth_revoked_sessions"),
+    db.collection<MongoRecord>("auth_sessions"),
+    db.collection<MongoRecord>("auth_rate_limits"),
   );
   const directory = new MongoDirectoryStore(db.collection<MongoRecord>("directory"));
   const monetization = new MongoMonetizationStore(db.collection("monetization_promotions"));
