@@ -16,6 +16,8 @@ El consumo primario de `selection[]` es el borrador editorial para Instagram y s
 
 `AGENDA_ZONES_JSON` acepta un objeto de zonas: `{"Zona Norte":{"cities":["San Martín","Vicente López"],"latitude":-34.5,"longitude":-58.5,"radiusKm":40}}`. La ciudad agrupa aunque falten coordenadas. Si hay centro y coordenadas para el evento, se calcula distancia y se aplica el radio. Sin zona solicitada, el resultado agrupa por ciudad.
 
+`AGENDA_RANKING_WEIGHTS_JSON` permite ajustar puntajes sin cambiar código. Acepta `base`, `genres`, `address`, `confirmedPrice`, `image`, `distance`, `distanceKmDivisor`, `organizer`, `venueSource` y `ticketing`; por ejemplo `{"base":35,"genres":12,"organizer":12,"venueSource":10,"ticketing":8}`. Pesos ausentes o inválidos conservan los valores por defecto; el divisor de distancia debe ser mayor que cero.
+
 ## Reglas y campos
 
 - Ventana próxima por defecto: siete días. `days` permite de 1 a 14.

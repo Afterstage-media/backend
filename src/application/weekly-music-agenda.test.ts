@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createWeeklyMusicAgenda, parseMusicSourceDomains, parseMusicZones } from "./weekly-music-agenda.js";
+import {
+  createWeeklyMusicAgenda,
+  parseMusicRankingWeights,
+  parseMusicSourceDomains,
+  parseMusicZones,
+} from "./weekly-music-agenda.js";
 
 const now = new Date("2027-04-01T12:00:00.000Z");
 const event = (overrides: Record<string, unknown> = {}) => ({
@@ -105,4 +110,28 @@ test("parsea listas configurables sin asumir una ciudad fija", () => {
     "venue.example": "venue",
   });
   assert.deepEqual(Object.keys(parseMusicZones('{"Zona Este":{"cities":["San Martín"]}}')), ["zona este"]);
+});
+
+test("permite configurar pesos del ranking con defaults seguros", () => {
+  const weights = parseMusicRankingWeights('{"base":1,"organizer":30,"distanceKmDivisor":0,"unknown":999}');
+  assert.equal(weights.base, 1);
+  assert.equal(weights.organizer, 30);
+  assert.equal(weights.distanceKmDivisor, 10);
+  assert.equal(weights.genres, 12);
+  const agenda = createWeeklyMusicAgenda([event()], {
+    ...baseOptions,
+    rankingWeights: {
+      ...weights,
+      base: 0,
+      genres: 0,
+      address: 0,
+      confirmedPrice: 0,
+      image: 0,
+      distance: 0,
+      organizer: 0,
+      venueSource: 0,
+      ticketing: 1,
+    },
+  });
+  assert.equal(agenda.selection[0]?.utilityScore, 1);
 });

@@ -23,12 +23,37 @@ export type MusicEventCandidate = {
 };
 
 export type MusicZone = { cities?: string[]; latitude?: number; longitude?: number; radiusKm?: number };
+export type MusicRankingWeights = {
+  base: number;
+  genres: number;
+  address: number;
+  confirmedPrice: number;
+  image: number;
+  distance: number;
+  distanceKmDivisor: number;
+  organizer: number;
+  venueSource: number;
+  ticketing: number;
+};
+const defaultMusicRankingWeights: MusicRankingWeights = {
+  base: 35,
+  genres: 12,
+  address: 8,
+  confirmedPrice: 6,
+  image: 12,
+  distance: 10,
+  distanceKmDivisor: 10,
+  organizer: 12,
+  venueSource: 10,
+  ticketing: 8,
+};
 export type WeeklyAgendaOptions = {
   now?: Date;
   days?: number;
   zone?: string;
   zones?: Record<string, MusicZone>;
   sourceDomains?: Record<string, "organizer" | "venue" | "ticketing">;
+  rankingWeights?: MusicRankingWeights;
   limit?: number;
 };
 
@@ -108,6 +133,21 @@ export const parseMusicZones = (value = process.env.AGENDA_ZONES_JSON ?? "") => 
   }
 };
 
+export const parseMusicRankingWeights = (value = process.env.AGENDA_RANKING_WEIGHTS_JSON ?? "") => {
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>;
+    const weights = { ...defaultMusicRankingWeights };
+    for (const key of Object.keys(weights) as Array<keyof MusicRankingWeights>) {
+      const candidate = parsed[key];
+      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0) weights[key] = candidate;
+    }
+    if (weights.distanceKmDivisor === 0) weights.distanceKmDivisor = defaultMusicRankingWeights.distanceKmDivisor;
+    return weights;
+  } catch {
+    return { ...defaultMusicRankingWeights };
+  }
+};
+
 const zoneForEvent = (event: MusicEventCandidate, zones: Record<string, MusicZone>, requested?: string) => {
   const city = normalize(event.city ?? "");
   const cityMatch = Object.entries(zones).find(([, zone]) => zone.cities?.some((name) => normalize(name) === city));
@@ -126,6 +166,7 @@ export const createWeeklyMusicAgenda = (events: MusicEventCandidate[], options: 
   const lastDay = localDate(new Date(horizonMs));
   const zones = options.zones ?? parseMusicZones();
   const configuredDomains = options.sourceDomains ?? parseMusicSourceDomains();
+  const weights = options.rankingWeights ?? parseMusicRankingWeights();
   const rejected: Record<string, number> = {};
   const reject = (reason: string) => {
     rejected[reason] = (rejected[reason] ?? 0) + 1;
@@ -193,13 +234,17 @@ export const createWeeklyMusicAgenda = (events: MusicEventCandidate[], options: 
       }
     }
     const utility =
-      35 +
-      (genres.length ? 12 : 0) +
-      (event.address?.trim() ? 8 : 0) +
-      (event.price?.trim() ? 6 : 0) +
-      (imageUrl ? 12 : 0) +
-      (distanceKm !== undefined ? Math.max(0, 10 - distanceKm / 10) : 0) +
-      (source.sourceType === "organizer" ? 12 : source.sourceType === "venue" ? 10 : 8);
+      weights.base +
+      (genres.length ? weights.genres : 0) +
+      (event.address?.trim() ? weights.address : 0) +
+      (event.price?.trim() ? weights.confirmedPrice : 0) +
+      (imageUrl ? weights.image : 0) +
+      (distanceKm !== undefined ? Math.max(0, weights.distance - distanceKm / weights.distanceKmDivisor) : 0) +
+      (source.sourceType === "organizer"
+        ? weights.organizer
+        : source.sourceType === "venue"
+          ? weights.venueSource
+          : weights.ticketing);
     const visual = imageUrl
       ? {
           status: "candidate" as const,
