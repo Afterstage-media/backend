@@ -10,11 +10,18 @@ import {
   authCookieName,
   audit,
   authenticateUser,
+  createBrowserSession,
+  createDistributedLoginRateLimit,
   configureUserDirectory,
   hashPassword,
   issueAccessToken,
+  listBrowserSessions,
+  requireSameOriginForCookieAuth,
+  revokeBrowserSession,
+  rotateBrowserSession,
   setAuthCookie,
   verifyPassword,
+  type AuthSession,
   type ActiveUser,
 } from "./security.js";
 
@@ -174,8 +181,206 @@ test("emite y revalida múltiples roles y permisos contra el directorio", async 
     permissions: [...user.permissions!],
   });
   configureUserDirectory({ findActiveUser: async () => ({ ...user, permissions: ["instagram:metrics"] }) });
-  assert.equal(await actorFromJwt(token), undefined);
+  assert.deepEqual(await actorFromJwt(token), {
+    id: user.id,
+    roles: [...user.roles!],
+    permissions: ["instagram:metrics"],
+  });
   configureUserDirectory(undefined);
   if (previous === undefined) delete process.env.JWT_SECRET;
   else process.env.JWT_SECRET = previous;
+});
+
+test("toma roles, permisos y membresía de la base; refresh opaco rota y revoca sesiones", async () => {
+  const previous = { secret: process.env.JWT_SECRET, environment: process.env.NODE_ENV };
+  process.env.JWT_SECRET = "session-test-secret";
+  process.env.NODE_ENV = "test";
+  let currentUser: ActiveUser = {
+    id: "session-user",
+    roles: ["editor"],
+    permissions: [],
+    active: true,
+    sessionVersion: 0,
+  };
+  const sessions = new Map<string, AuthSession>();
+  const users = {
+    findActiveUser: async (id: string) => (id === currentUser.id ? currentUser : undefined),
+    createAuthSession: async (session: AuthSession) => {
+      sessions.set(session.id, session);
+    },
+    getAuthSession: async (id: string) => {
+      const session = sessions.get(id);
+      return session && !session.revokedAt && new Date(session.expiresAt).getTime() > Date.now() ? session : undefined;
+    },
+    rotateAuthSession: async (oldHash: string, nextHash: string, now: Date, graceMs: number) => {
+      const active = [...sessions.values()].find(
+        (session) => session.refreshTokenHash === oldHash && !session.revokedAt && new Date(session.expiresAt) > now,
+      );
+      if (active) {
+        const rotated: AuthSession = {
+          ...active,
+          usedRefreshTokenHashes: [...active.usedRefreshTokenHashes, oldHash],
+          refreshTokenHash: nextHash,
+          lastRefreshedAt: now.toISOString(),
+          rotatedAt: now.toISOString(),
+        };
+        sessions.set(active.id, rotated);
+        return { status: "rotated" as const, session: rotated };
+      }
+      const replayed = [...sessions.values()].find(
+        (session) => session.usedRefreshTokenHashes.includes(oldHash) && !session.revokedAt,
+      );
+      if (!replayed) return { status: "invalid" as const };
+      if (replayed.rotatedAt && now.getTime() - new Date(replayed.rotatedAt).getTime() <= graceMs)
+        return { status: "recent-replay" as const, session: replayed };
+      const revoked = { ...replayed, revokedAt: now.toISOString() };
+      sessions.set(replayed.id, revoked);
+      return { status: "replayed" as const, session: revoked };
+    },
+    revokeAuthSession: async (userId: string, id: string, now: Date) => {
+      const session = sessions.get(id);
+      if (!session || session.userId !== userId || session.revokedAt) return false;
+      sessions.set(id, { ...session, revokedAt: now.toISOString() });
+      return true;
+    },
+    listAuthSessions: async (userId: string, now: Date) =>
+      [...sessions.values()].filter(
+        (session) => session.userId === userId && !session.revokedAt && new Date(session.expiresAt) > now,
+      ),
+  };
+  configureUserDirectory(users);
+  const created = await createBrowserSession(currentUser, "Mozilla/5.0 Chrome/140.0 (Windows NT 10.0)");
+  const payload = JSON.parse(Buffer.from(created.accessToken.split(".")[1]!, "base64url").toString("utf8"));
+  assert.equal(payload.sid, created.session.id);
+  assert.equal("roles" in payload, false);
+  assert.equal("permissions" in payload, false);
+  assert.deepEqual(await actorFromJwt(created.accessToken), {
+    id: currentUser.id,
+    roles: ["editor"],
+    permissions: [],
+    sessionId: created.session.id,
+  });
+  currentUser = { ...currentUser, roles: ["admin"], permissions: ["instagram:publish"] };
+  assert.deepEqual(await actorFromJwt(created.accessToken), {
+    id: currentUser.id,
+    roles: ["admin"],
+    permissions: ["instagram:publish"],
+    sessionId: created.session.id,
+  });
+  const visible = await listBrowserSessions(currentUser.id);
+  assert.equal(visible.length, 1);
+  assert.equal(visible[0]?.deviceLabel, "Chrome · Windows");
+
+  const [first, concurrent] = await Promise.all([
+    rotateBrowserSession(created.refreshToken),
+    rotateBrowserSession(created.refreshToken),
+  ]);
+  assert.equal(first.status, "rotated");
+  assert.notEqual(first.refreshToken, created.refreshToken);
+  assert.equal(concurrent.status, "recent-replay");
+  assert.deepEqual(await actorFromJwt(first.accessToken!), {
+    id: currentUser.id,
+    roles: ["admin"],
+    permissions: ["instagram:publish"],
+    sessionId: created.session.id,
+  });
+
+  const active = sessions.get(created.session.id)!;
+  sessions.set(active.id, { ...active, rotatedAt: new Date(Date.now() - 20_000).toISOString() });
+  assert.equal((await rotateBrowserSession(created.refreshToken)).status, "replayed");
+  assert.equal(await actorFromJwt(first.accessToken!), undefined);
+
+  currentUser = { ...currentUser, active: false };
+  const other = await createBrowserSession({ ...currentUser, active: true }, "Firefox/140.0 (Linux)");
+  assert.equal(await revokeBrowserSession(currentUser.id, other.session.id), true);
+  assert.equal(await actorFromJwt(other.accessToken), undefined);
+  configureUserDirectory(undefined);
+  if (previous.secret === undefined) delete process.env.JWT_SECRET;
+  else process.env.JWT_SECRET = previous.secret;
+  if (previous.environment === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = previous.environment;
+});
+
+test("aplica Origin exacto y límites de acceso compartidos entre instancias", async () => {
+  process.env.JWT_SECRET = "rate-limit-test-secret";
+  const originMiddleware = requireSameOriginForCookieAuth(["https://afterstage.ar"]);
+  const denied = {
+    code: 0,
+    body: undefined as unknown,
+    status(code: number) {
+      this.code = code;
+      return this;
+    },
+    json(body: unknown) {
+      this.body = body;
+    },
+  };
+  let passed = false;
+  originMiddleware(
+    {
+      method: "POST",
+      path: "/api/auth/login",
+      protocol: "https",
+      get: (name: string) => (name === "origin" ? "https://attacker.example" : "afterstage.ar"),
+    } as any,
+    denied as any,
+    () => {
+      passed = true;
+    },
+  );
+  assert.equal(denied.code, 403);
+  assert.equal(passed, false);
+
+  const counts = new Map<string, { count: number; resetAt: number }>();
+  const buckets = new Set<string>();
+  const store = {
+    findActiveUser: async () => undefined,
+    consumeRateLimit: async (bucket: string, limit: number, windowMs: number, now: Date) => {
+      buckets.add(bucket);
+      const resetAt = Math.floor(now.getTime() / windowMs) * windowMs + windowMs;
+      const value = counts.get(bucket);
+      const next =
+        !value || value.resetAt <= now.getTime() ? { count: 1, resetAt } : { ...value, count: value.count + 1 };
+      counts.set(bucket, next);
+      return {
+        allowed: next.count <= limit,
+        retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now.getTime()) / 1000)),
+        remaining: Math.max(0, limit - next.count),
+      };
+    },
+  };
+  const firstInstance = createDistributedLoginRateLimit(store);
+  const secondInstance = createDistributedLoginRateLimit(store);
+  const call = async (middleware: ReturnType<typeof createDistributedLoginRateLimit>) => {
+    const response = {
+      code: 200,
+      headers: {} as Record<string, unknown>,
+      body: undefined as unknown,
+      setHeader(name: string, value: unknown) {
+        this.headers[name] = value;
+      },
+      status(code: number) {
+        this.code = code;
+        return this;
+      },
+      json(body: unknown) {
+        this.body = body;
+      },
+    };
+    await middleware(
+      { ip: "192.0.2.9", body: { identifier: "persona@example.com" } } as any,
+      response as any,
+      () => undefined,
+    );
+    return response.code;
+  };
+  const outcomes = await Promise.all(
+    Array.from({ length: 11 }, (_, index) => call(index % 2 ? firstInstance : secondInstance)),
+  );
+  assert.equal(outcomes.filter((status) => status === 200).length, 10);
+  assert.equal(outcomes.filter((status) => status === 429).length, 1);
+  assert.equal(
+    [...buckets].some((bucket) => bucket.includes("persona@example.com")),
+    false,
+  );
 });
