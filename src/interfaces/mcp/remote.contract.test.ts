@@ -1299,6 +1299,83 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
   }
 });
 
+test("get_profile diagnostica scopes, política de grant y tools efectivas de la sesión", async () => {
+  const server = createRemoteMcpServer(new ContentManager(), new PressManager(), new DirectoryManager(), ["admin"]);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let currentAuth: { token: string; clientId: string; scopes: string[]; extra: Record<string, unknown> } = authInfo([
+    "admin",
+  ]);
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) => send(message, { ...options, authInfo: currentAuth });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "profile-tool-diagnostics-contract", version: "1.0.0" });
+  await client.connect(clientTransport);
+
+  try {
+    const derived = await client.callTool({ name: "get_profile", arguments: {} });
+    assert.equal(derived.isError, undefined, JSON.stringify(derived));
+    const derivedProfile = derived.structuredContent as {
+      consentedScopes: string[];
+      toolGrantPolicy: string;
+      toolGrantPolicySource: string;
+      explicitlyGrantedTools: string[];
+      effectiveToolNames: string[];
+    };
+    assert.equal(derivedProfile.toolGrantPolicy, "scope_derived");
+    assert.equal(derivedProfile.toolGrantPolicySource, "legacy_scope_derived");
+    assert.ok(derivedProfile.consentedScopes.includes("notes:write"));
+    assert.ok(derivedProfile.effectiveToolNames.includes("recuperar_fallo_publicacion"));
+
+    currentAuth = {
+      ...authInfo(["admin"]),
+      scopes: ["notes:read"],
+      extra: {
+        userId: "editor-1",
+        roles: ["admin"],
+        permissions: [],
+        toolGrantPolicy: "explicit",
+        grantedTools: ["get_profile", "listar_notas", "recuperar_fallo_publicacion"],
+      },
+    };
+    const limited = await client.callTool({ name: "get_profile", arguments: {} });
+    assert.equal(limited.isError, undefined, JSON.stringify(limited));
+    const limitedProfile = limited.structuredContent as {
+      toolGrantPolicy: string;
+      explicitlyGrantedTools: string[];
+      effectiveToolNames: string[];
+    };
+    assert.equal(limitedProfile.toolGrantPolicy, "explicit");
+    assert.deepEqual(limitedProfile.explicitlyGrantedTools, [
+      "get_profile",
+      "listar_notas",
+      "recuperar_fallo_publicacion",
+    ]);
+    assert.deepEqual(limitedProfile.effectiveToolNames, ["get_profile", "listar_notas"]);
+
+    // This models a previously broad grant after the identity's editor/admin role was revoked.
+    currentAuth = {
+      ...currentAuth,
+      scopes: ["notes:read", "notes:write"],
+      extra: {
+        userId: "editor-1",
+        roles: ["auditor"],
+        permissions: [],
+        toolGrantPolicy: "scope_derived",
+        grantedTools: ["get_profile", "listar_notas", "crear_nota", "recuperar_fallo_publicacion"],
+      },
+    };
+    const revokedRole = await client.callTool({ name: "get_profile", arguments: {} });
+    assert.equal(revokedRole.isError, undefined, JSON.stringify(revokedRole));
+    const revokedProfile = revokedRole.structuredContent as { effectiveToolNames: string[] };
+    assert.ok(revokedProfile.effectiveToolNames.includes("listar_notas"));
+    assert.ok(!revokedProfile.effectiveToolNames.includes("crear_nota"));
+    assert.ok(!revokedProfile.effectiveToolNames.includes("recuperar_fallo_publicacion"));
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("informa el build de cada componente desde el artefacto sin inferirlo desde Git", async (context) => {
   const sha = "a".repeat(40);
   context.mock.method(globalThis, "fetch", async (input: string | URL, options: RequestInit) => {

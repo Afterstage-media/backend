@@ -211,6 +211,11 @@ const profileOutputSchema = z.object({
   userId: z.string(),
   roles: z.array(z.string()),
   permissions: z.array(z.string()),
+  consentedScopes: z.array(z.string()),
+  toolGrantPolicy: z.enum(["scope_derived", "explicit"]),
+  toolGrantPolicySource: z.enum(["token_metadata", "legacy_saved_list", "legacy_scope_derived"]),
+  explicitlyGrantedTools: z.array(z.string()),
+  effectiveToolNames: z.array(z.string()),
 });
 const notesOutputSchema = z.object({
   notes: z.array(z.unknown()),
@@ -563,6 +568,7 @@ export const createRemoteMcpServer = (
   const catalogGrants = verifiedAuth
     ? ((Array.isArray(verifiedAuth.extra?.grantedTools) ? verifiedAuth.extra.grantedTools : []) as string[])
     : undefined;
+  const registeredToolNames = new Set<string>();
   const mailboxManager = mailbox ? new MailboxManager(mailbox, undefined, press) : undefined;
   const templates = socialTemplates ?? new MemorySocialTemplateStore();
   const instagramService = instagramTrustedCollaborators
@@ -619,7 +625,9 @@ export const createRemoteMcpServer = (
         throw error;
       }
     };
-    return server.registerTool(name, config, tracedCallback as ToolCallback<InputArgs>);
+    const registered = server.registerTool(name, config, tracedCallback as ToolCallback<InputArgs>);
+    registeredToolNames.add(name);
+    return registered;
   };
 
   registerTool(
@@ -750,12 +758,48 @@ export const createRemoteMcpServer = (
     "get_profile",
     {
       title: "Perfil de Afterstage",
-      description: "Devuelve la identidad y permisos de la cuenta de Afterstage conectada.",
+      description:
+        "Devuelve identidad, scopes consentidos, política de grant y nombres de herramientas que esta sesión autenticada expone ahora. No devuelve tokens ni IDs de credenciales. Si una herramienta aparece aquí pero no en el cliente, el catálogo visible del cliente puede estar desactualizado.",
       inputSchema: {},
       outputSchema: profileOutputSchema,
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
     },
-    async (_input, extra) => textResult(authFromExtra(extra, "notes:read")),
+    async (_input, extra) => {
+      const profile = authFromExtra(extra, "notes:read");
+      const auth = extra.authInfo!;
+      const identity = auth.extra ?? {};
+      const rawGrantPolicy = identity.toolGrantPolicy;
+      const hasGrantList = Array.isArray(identity.grantedTools);
+      const toolGrantPolicy =
+        rawGrantPolicy === "scope_derived" || rawGrantPolicy === "explicit"
+          ? rawGrantPolicy
+          : hasGrantList
+            ? "explicit"
+            : "scope_derived";
+      const toolGrantPolicySource =
+        rawGrantPolicy === "scope_derived" || rawGrantPolicy === "explicit"
+          ? "token_metadata"
+          : hasGrantList
+            ? "legacy_saved_list"
+            : "legacy_scope_derived";
+      const rawGrantedTools = identity.grantedTools;
+      const grantedTools = Array.isArray(rawGrantedTools)
+        ? rawGrantedTools.filter((name: unknown): name is string => typeof name === "string")
+        : undefined;
+      const actor = { roles: profile.roles as Role[], permissions: profile.permissions as Permission[] };
+      const effectiveToolNames = [...registeredToolNames]
+        .filter((name) => canUseTool(actor, auth.scopes, name, grantedTools))
+        .sort();
+
+      return textResult({
+        ...profile,
+        consentedScopes: [...auth.scopes].sort(),
+        toolGrantPolicy,
+        toolGrantPolicySource,
+        explicitlyGrantedTools: toolGrantPolicy === "explicit" ? (grantedTools ?? []) : [],
+        effectiveToolNames,
+      });
+    },
   );
 
   const aiNewsUnavailable = (): never => {

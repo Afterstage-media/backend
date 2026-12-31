@@ -31,3 +31,23 @@ requires a current revision and a reason, rejects any remote container or
 uncertain/published outcome, clears the exhausted retry count, and returns the
 note to `draft`. It does not approve, schedule, or publish. The existing review
 gate and scheduler remain responsible for subsequent steps.
+
+## Diagnose the connected MCP catalog
+
+Call the existing read-only `get_profile` tool from the Afterstage MCP
+connection. Its response now includes `consentedScopes`, `toolGrantPolicy`,
+`toolGrantPolicySource`, `explicitlyGrantedTools`, and `effectiveToolNames`.
+The effective names are computed against this authenticated session's current
+roles, permissions, scopes, saved grant, and the tools actually registered by
+the server. No token, credential identifier, or other user's data is returned.
+
+If the expected tool name appears in `effectiveToolNames` but not in the
+client's available tool list, the backend authorizes and exposes it for this
+session; refresh or reopen the catalog in the official client. If it is absent
+and `toolGrantPolicy` is `explicit`, check `explicitlyGrantedTools`; a legacy
+saved list is intentionally not widened and requires normal OAuth re-consent
+with existing scopes. If the grant is scope-derived, compare the tool's
+required scope and the current roles/permissions against the returned values.
+Missing scope requires normal consent for that scope; a role restriction must
+be resolved through the user's normal access administration. Never use a
+different route to invoke a tool that the server does not expose.
