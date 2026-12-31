@@ -2841,15 +2841,18 @@ export const createRemoteMcpServer = (
       title: "Actualizar estándares de publicaciones",
       description:
         "Reemplaza los estándares editoriales generales. Consultá la revisión actual antes de editar y enviá todas las secciones.",
-      inputSchema: { standards: socialEditorialStandardsSchema },
+      inputSchema: {
+        standards: socialEditorialStandardsSchema,
+        expectedRevision: z.number().int().nonnegative().optional(),
+      },
       outputSchema: standardsOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
     },
-    async ({ standards }, extra) => {
+    async ({ standards, expectedRevision }, extra) => {
       const actor = authFromExtra(extra, "notes:write", ["admin", "editor"]);
       if (!socialTemplates) throw new Error("Los estándares no están configurados");
-      return textResult(await socialTemplates.updateEditorialStandards(standards, actor.userId));
+      return textResult(await socialTemplates.updateEditorialStandards(standards, actor.userId, expectedRevision));
     },
   );
 

@@ -49,3 +49,17 @@ export const defaultSocialEditorialStandards = (): SocialEditorialStandardsRecor
   updatedAt: null,
   updatedBy: null,
 });
+
+export const formatSocialEditorialStandards = (standards: SocialEditorialStandards) =>
+  [
+    "ESTÁNDAR EDITORIAL GLOBAL DE PUBLICACIÓN (no reemplaza la guía del tipo de pieza, el estilo visual ni la voz del notero):",
+    `Propósito: ${standards.purpose}`,
+    "Precisión:",
+    ...standards.accuracy.map((rule) => `- ${rule}`),
+    "Redacción:",
+    ...standards.writing.map((rule) => `- ${rule}`),
+    "Imágenes:",
+    ...standards.images.map((rule) => `- ${rule}`),
+    "Control final:",
+    ...standards.finalCheck.map((rule) => `- ${rule}`),
+  ].join("\n");

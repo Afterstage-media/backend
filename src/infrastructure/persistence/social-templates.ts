@@ -565,14 +565,37 @@ export class MongoSocialTemplateStore implements SocialTemplateRepository {
       updatedBy: String(doc.updatedBy),
     };
   }
-  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string) {
+  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string, expectedRevision?: number) {
     const record = { standards: socialEditorialStandardsSchema.parse(standards), updatedAt: now(), updatedBy: actorId };
-    const doc = await this.settings.findOneAndUpdate(
-      { _id: "social-editorial-standards" },
-      { $set: record, $inc: { revision: 1 } },
-      { upsert: true, returnDocument: "after" },
-    );
-    if (!doc) throw new Error("No se pudieron guardar los estándares");
+    const current = await this.getEditorialStandards();
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+      throw new Error(`EDITORIAL_STANDARDS_CONFLICT:${current.revision}`);
+    }
+    let doc;
+    try {
+      doc = await this.settings.findOneAndUpdate(
+        { _id: "social-editorial-standards", revision: current.revision },
+        {
+          $set: record,
+          $inc: { revision: 1 },
+          $push: {
+            audit: {
+              revision: current.revision + 1,
+              standards: record.standards,
+              updatedAt: record.updatedAt,
+              updatedBy: actorId,
+            },
+          },
+        },
+        { upsert: current.revision === 0, returnDocument: "after" },
+      );
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
+        throw new Error(`EDITORIAL_STANDARDS_CONFLICT:${(await this.getEditorialStandards()).revision}`);
+      }
+      throw error;
+    }
+    if (!doc) throw new Error(`EDITORIAL_STANDARDS_CONFLICT:${(await this.getEditorialStandards()).revision}`);
     return { ...record, revision: Number(doc.revision) };
   }
   async init() {
@@ -656,7 +679,10 @@ export class MemorySocialTemplateStore implements SocialTemplateRepository {
   async getEditorialStandards() {
     return structuredClone(this.editorialStandards);
   }
-  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string) {
+  async updateEditorialStandards(standards: SocialEditorialStandards, actorId: string, expectedRevision?: number) {
+    if (expectedRevision !== undefined && expectedRevision !== this.editorialStandards.revision) {
+      throw new Error(`EDITORIAL_STANDARDS_CONFLICT:${this.editorialStandards.revision}`);
+    }
     this.editorialStandards = {
       standards: socialEditorialStandardsSchema.parse(standards),
       revision: this.editorialStandards.revision + 1,
