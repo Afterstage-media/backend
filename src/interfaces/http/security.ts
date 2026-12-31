@@ -137,6 +137,60 @@ export class SessionVerificationUnavailable extends Error {
   }
 }
 
+export class LoginCaptchaUnavailable extends Error {
+  constructor() {
+    super("La protección adaptativa de acceso no está disponible");
+  }
+}
+
+type LoginRiskRequest = Request & { loginCaptchaRequired?: boolean };
+
+export const adaptiveLoginCaptchaEnabled = (): boolean => process.env.AUTH_CAPTCHA_ENABLED === "true";
+
+export const loginCaptchaSiteKey = (): string | undefined => {
+  if (!adaptiveLoginCaptchaEnabled()) return undefined;
+  const siteKey = process.env.TURNSTILE_SITE_KEY?.trim();
+  const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
+  if (!siteKey || !secret) throw new LoginCaptchaUnavailable();
+  return siteKey;
+};
+
+export const isLoginCaptchaRequired = (request: Request): boolean =>
+  adaptiveLoginCaptchaEnabled() && (request as LoginRiskRequest).loginCaptchaRequired === true;
+
+export const verifyAdaptiveLoginCaptcha = async (
+  token: string,
+  remoteIp?: string,
+  request: typeof fetch = fetch,
+): Promise<boolean> => {
+  const siteKey = loginCaptchaSiteKey();
+  const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
+  if (!siteKey || !secret) throw new LoginCaptchaUnavailable();
+  if (!token || token.length > 4096) return false;
+  let expectedHostname: string;
+  try {
+    expectedHostname = new URL(process.env.PUBLIC_BASE_URL ?? "https://afterstage.ar").hostname;
+  } catch {
+    throw new LoginCaptchaUnavailable();
+  }
+  const body = new URLSearchParams({ secret, response: token });
+  if (remoteIp && remoteIp.length < 128) body.set("remoteip", remoteIp);
+  try {
+    const response = await request("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new LoginCaptchaUnavailable();
+    const result = (await response.json()) as { success?: unknown; hostname?: unknown; action?: unknown };
+    return result.success === true && result.hostname === expectedHostname && result.action === "login";
+  } catch (error) {
+    if (error instanceof LoginCaptchaUnavailable) throw error;
+    throw new LoginCaptchaUnavailable();
+  }
+};
+
 const authEncryptionKeys = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   publicKeyEncoding: { type: "spki", format: "der" },
@@ -190,14 +244,53 @@ const accessTokenTtlSeconds = (): number => {
   return Number.isFinite(configuredTtl) ? Math.min(900, Math.max(300, configuredTtl)) : 900;
 };
 
+type JwtRotationConfig = {
+  key: string;
+  keyId: string;
+  activatedAt: number;
+  legacyVerifyUntil: number;
+};
+
+const rotationEnabled = (): boolean => process.env.JWT_KEY_ROTATION_ENABLED === "true";
+
+const rotatedJwtConfig = (required: boolean): JwtRotationConfig | undefined => {
+  const key = process.env.JWT_SIGNING_KEY;
+  const keyId = process.env.JWT_SIGNING_KID;
+  const activatedAtText = process.env.JWT_KEY_ROTATION_ACTIVATED_AT;
+  const legacyVerifyUntilText = process.env.JWT_LEGACY_VERIFY_UNTIL;
+  const present = [key, keyId, activatedAtText, legacyVerifyUntilText].some((value) => Boolean(value));
+  if (!present && !required) return undefined;
+  const activatedAt = Date.parse(activatedAtText ?? "");
+  const legacyVerifyUntil = Date.parse(legacyVerifyUntilText ?? "");
+  const oldKey = process.env.JWT_SECRET;
+  if (
+    !key ||
+    Buffer.byteLength(key, "utf8") < 32 ||
+    !keyId ||
+    !/^[A-Za-z0-9._-]{1,64}$/.test(keyId) ||
+    !oldKey ||
+    key === oldKey ||
+    !Number.isFinite(activatedAt) ||
+    !Number.isFinite(legacyVerifyUntil) ||
+    legacyVerifyUntil <= activatedAt ||
+    legacyVerifyUntil - activatedAt > 900_000
+  ) {
+    if (required) throw new Error("La rotación JWT no está configurada correctamente");
+    return undefined;
+  }
+  return { key, keyId, activatedAt, legacyVerifyUntil };
+};
+
 export const issueAccessToken = (user: ActiveUser, sessionId?: string): string => {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error("JWT_SECRET no está configurado");
+  const legacySecret = process.env.JWT_SECRET;
+  if (!legacySecret) throw new Error("JWT_SECRET no está configurado");
+  const rotation = rotationEnabled() ? rotatedJwtConfig(true) : undefined;
+  const signingKey = rotation?.key ?? legacySecret;
   const now = Math.floor(Date.now() / 1000);
   const ttl = accessTokenTtlSeconds();
   const issuer = process.env.JWT_ISSUER || "afterstage";
   const audience = process.env.JWT_AUDIENCE || "afterstage-web";
-  const header = jwtPart({ alg: "HS256", typ: "JWT" });
+  const header = jwtPart({ alg: "HS256", typ: "JWT", ...(rotation ? { kid: rotation.keyId } : {}) });
   const payload = jwtPart({
     sub: user.id,
     sessionVersion: user.sessionVersion ?? 0,
@@ -209,7 +302,7 @@ export const issueAccessToken = (user: ActiveUser, sessionId?: string): string =
     iss: issuer,
     aud: audience,
   });
-  const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  const signature = createHmac("sha256", signingKey).update(`${header}.${payload}`).digest("base64url");
   return `${header}.${payload}.${signature}`;
 };
 
@@ -256,13 +349,14 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
   const parts = token.split(".");
   if (parts.length !== 3) return undefined;
   try {
-    const header = decodePart(parts[0]!) as { alg?: string; typ?: string };
+    const header = decodePart(parts[0]!) as { alg?: string; typ?: string; kid?: unknown };
     const claims = decodePart(parts[1]!) as {
       sub?: unknown;
       exp?: unknown;
       nbf?: unknown;
       iss?: unknown;
       aud?: unknown;
+      iat?: unknown;
       sessionVersion?: unknown;
       jti?: unknown;
       sid?: unknown;
@@ -271,6 +365,7 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
     if (
       header.alg !== "HS256" ||
       header.typ !== "JWT" ||
+      (header.kid !== undefined && (typeof header.kid !== "string" || !header.kid)) ||
       typeof claims.sub !== "string" ||
       !claims.sub ||
       typeof claims.jti !== "string" ||
@@ -278,7 +373,25 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
       (claims.sid !== undefined && (typeof claims.sid !== "string" || !claims.sid))
     )
       return undefined;
-    const expected = createHmac("sha256", secret).update(`${parts[0]}.${parts[1]}`).digest("base64url");
+    const rotation = rotatedJwtConfig(rotationEnabled());
+    let verificationKey = secret;
+    if (header.kid !== undefined) {
+      if (!rotation || header.kid !== rotation.keyId) return undefined;
+      verificationKey = rotation.key;
+    } else if (rotationEnabled()) {
+      const issuedAt = typeof claims.iat === "number" ? claims.iat * 1000 : Number.NaN;
+      const expiresAt = typeof claims.exp === "number" ? claims.exp * 1000 : Number.NaN;
+      if (
+        !rotation ||
+        !Number.isFinite(issuedAt) ||
+        !Number.isFinite(expiresAt) ||
+        issuedAt > rotation.activatedAt ||
+        expiresAt > rotation.activatedAt + 900_000 ||
+        Date.now() > rotation.legacyVerifyUntil
+      )
+        return undefined;
+    }
+    const expected = createHmac("sha256", verificationKey).update(`${parts[0]}.${parts[1]}`).digest("base64url");
     const received = Buffer.from(parts[2]!, "utf8");
     const calculated = Buffer.from(expected, "utf8");
     if (received.length !== calculated.length || !timingSafeEqual(received, calculated)) return undefined;
@@ -294,8 +407,7 @@ export const actorFromJwt = async (token: string): Promise<Actor | undefined> =>
     const expectedAudience = process.env.JWT_AUDIENCE || "afterstage-web";
     if (claims.iss !== expectedIssuer) return undefined;
     if ((claims.workspace ?? "afterstage") !== workspaceId()) return undefined;
-    if (!(claims.aud === expectedAudience || (Array.isArray(claims.aud) && claims.aud.includes(expectedAudience))))
-      return undefined;
+    if (claims.aud !== expectedAudience) return undefined;
     let user: ActiveUser | undefined;
     const tokenWorkspace = (claims.workspace ?? "afterstage") as string;
     try {
@@ -616,6 +728,15 @@ export const createDistributedLoginRateLimit = (users?: UserDirectory): RequestH
         }),
       );
       const blocked = results.filter((result) => !result.allowed);
+      if (adaptiveLoginCaptchaEnabled()) {
+        const configuredThreshold = Number(process.env.AUTH_CAPTCHA_AFTER_ATTEMPTS ?? 5);
+        const challengeAfter = Number.isFinite(configuredThreshold)
+          ? Math.min(10, Math.max(3, Math.floor(configuredThreshold)))
+          : 5;
+        (request as LoginRiskRequest).loginCaptchaRequired = results.some(
+          (result, index) => inputs[index]!.limit - result.remaining >= challengeAfter,
+        );
+      }
       response.setHeader("X-RateLimit-Limit", Math.min(...inputs.map((input) => input.limit)));
       response.setHeader("X-RateLimit-Remaining", Math.min(...results.map((result) => result.remaining)));
       if (blocked.length) {
@@ -775,9 +896,12 @@ export const securityHeaders: RequestHandler = (request, response, next) => {
   response.setHeader("X-Frame-Options", "DENY");
   response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
+  const captchaCsp = adaptiveLoginCaptchaEnabled()
+    ? "; script-src 'self' https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com"
+    : "; script-src 'self'";
   response.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    `default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com${captchaCsp}; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
   );
   if (process.env.NODE_ENV === "production" && request.secure)
     response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");

@@ -7,6 +7,7 @@ import { createHmac } from "node:crypto";
 import {
   actorFromJwt,
   actorFromRequest,
+  adaptiveLoginCaptchaEnabled,
   authCookieName,
   audit,
   authenticateUser,
@@ -15,12 +16,16 @@ import {
   configureUserDirectory,
   hashPassword,
   issueAccessToken,
+  isLoginCaptchaRequired,
+  LoginCaptchaUnavailable,
+  loginCaptchaSiteKey,
   listBrowserSessions,
   requireSameOriginForCookieAuth,
   revokeBrowserSession,
   rotateBrowserSession,
   setAuthCookie,
   verifyPassword,
+  verifyAdaptiveLoginCaptcha,
   type AuthSession,
   type ActiveUser,
 } from "./security.js";
@@ -133,6 +138,147 @@ test("verifica firma, expiración y usuario activo en Mongo antes de aceptar JWT
   else process.env.JWT_ISSUER = previous.issuer;
   if (previous.audience === undefined) delete process.env.JWT_AUDIENCE;
   else process.env.JWT_AUDIENCE = previous.audience;
+});
+
+test("rota JWT web con kid allowlisted y verifica sólo tokens legacy dentro de la ventana", async (context) => {
+  const keys = [
+    "JWT_SECRET",
+    "JWT_SIGNING_KEY",
+    "JWT_SIGNING_KID",
+    "JWT_KEY_ROTATION_ENABLED",
+    "JWT_KEY_ROTATION_ACTIVATED_AT",
+    "JWT_LEGACY_VERIFY_UNTIL",
+    "JWT_ISSUER",
+    "JWT_AUDIENCE",
+    "NODE_ENV",
+  ] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  context.after(() => {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    configureUserDirectory(undefined);
+  });
+  const activatedAt = Date.now() - 30_000;
+  process.env.JWT_SECRET = "legacy-jwt-web-key-fixture-which-is-long-enough";
+  process.env.JWT_SIGNING_KEY = "separate-current-jwt-web-key-fixture-32bytes-minimum";
+  process.env.JWT_SIGNING_KID = "web-key-2026-12";
+  process.env.JWT_KEY_ROTATION_ENABLED = "true";
+  process.env.JWT_KEY_ROTATION_ACTIVATED_AT = new Date(activatedAt).toISOString();
+  process.env.JWT_LEGACY_VERIFY_UNTIL = new Date(activatedAt + 900_000).toISOString();
+  process.env.JWT_ISSUER = "afterstage";
+  process.env.JWT_AUDIENCE = "afterstage-web";
+  process.env.NODE_ENV = "test";
+  const user: ActiveUser = { id: "rotation-user", roles: ["editor"], permissions: [], active: true };
+  configureUserDirectory({ findActiveUser: async (id) => (id === user.id ? user : undefined) });
+  const rotated = issueAccessToken(user);
+  const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+  assert.equal(decode(rotated.split(".")[0]!).kid, "web-key-2026-12");
+  assert.ok(await actorFromJwt(rotated));
+
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const signToken = (header: Record<string, unknown>, claims: Record<string, unknown>, key: string) => {
+    const headerPart = encode(header);
+    const payloadPart = encode(claims);
+    const sig = createHmac("sha256", key).update(`${headerPart}.${payloadPart}`).digest("base64url");
+    return `${headerPart}.${payloadPart}.${sig}`;
+  };
+  const legacy = signToken(
+    { alg: "HS256", typ: "JWT" },
+    {
+      sub: user.id,
+      iss: "afterstage",
+      aud: "afterstage-web",
+      jti: "legacy-session-fixture",
+      iat: Math.floor((activatedAt - 5_000) / 1000),
+      exp: Math.floor((activatedAt + 600_000) / 1000),
+    },
+    process.env.JWT_SECRET,
+  );
+  assert.ok(await actorFromJwt(legacy));
+  assert.equal(
+    await actorFromJwt(
+      signToken(
+        { alg: "HS256", typ: "JWT", kid: "unknown-key" },
+        {
+          sub: user.id,
+          iss: "afterstage",
+          aud: "afterstage-web",
+          jti: "unknown-kid",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        process.env.JWT_SIGNING_KEY,
+      ),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await actorFromJwt(
+      signToken(
+        { alg: "HS384", typ: "JWT", kid: process.env.JWT_SIGNING_KID },
+        {
+          sub: user.id,
+          iss: "afterstage",
+          aud: "afterstage-web",
+          jti: "wrong-algorithm",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        process.env.JWT_SIGNING_KEY,
+      ),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await actorFromJwt(
+      signToken(
+        { alg: "HS256", typ: "JWT", kid: process.env.JWT_SIGNING_KID },
+        {
+          sub: user.id,
+          iss: "other-issuer",
+          aud: "afterstage-web",
+          jti: "wrong-issuer",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        process.env.JWT_SIGNING_KEY,
+      ),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await actorFromJwt(
+      signToken(
+        { alg: "HS256", typ: "JWT", kid: process.env.JWT_SIGNING_KID },
+        {
+          sub: user.id,
+          iss: "afterstage",
+          aud: ["afterstage-web", "oauth-resource"],
+          jti: "wrong-audience",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        process.env.JWT_SIGNING_KEY,
+      ),
+    ),
+    undefined,
+  );
+  const notLegacy = signToken(
+    { alg: "HS256", typ: "JWT" },
+    {
+      sub: user.id,
+      iss: "afterstage",
+      aud: "afterstage-web",
+      jti: "issued-after-rotation-start",
+      iat: Math.floor((activatedAt + 1000) / 1000),
+      exp: Math.floor((activatedAt + 600_000) / 1000),
+    },
+    process.env.JWT_SECRET,
+  );
+  assert.equal(await actorFromJwt(notLegacy), undefined);
+  process.env.JWT_LEGACY_VERIFY_UNTIL = new Date(Date.now() - 1000).toISOString();
+  assert.equal(await actorFromJwt(legacy), undefined);
+  process.env.JWT_SIGNING_KEY = process.env.JWT_SECRET;
+  assert.throws(() => issueAccessToken(user), /rotación JWT/);
 });
 
 test("autentica contraseñas con scrypt y emite JWT de corta duración", async () => {
@@ -383,4 +529,91 @@ test("aplica Origin exacto y límites de acceso compartidos entre instancias", a
     [...buckets].some((bucket) => bucket.includes("persona@example.com")),
     false,
   );
+});
+
+test("activa Turnstile sólo al umbral configurable y valida hostname/acción en servidor", async (context) => {
+  const keys = [
+    "JWT_SECRET",
+    "AUTH_CAPTCHA_ENABLED",
+    "AUTH_CAPTCHA_AFTER_ATTEMPTS",
+    "TURNSTILE_SITE_KEY",
+    "TURNSTILE_SECRET_KEY",
+    "PUBLIC_BASE_URL",
+    "NODE_ENV",
+  ] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  context.after(() => {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.JWT_SECRET = "adaptive-captcha-rate-key-fixture";
+  process.env.AUTH_CAPTCHA_ENABLED = "true";
+  process.env.AUTH_CAPTCHA_AFTER_ATTEMPTS = "3";
+  process.env.TURNSTILE_SITE_KEY = "synthetic-public-site-key";
+  process.env.TURNSTILE_SECRET_KEY = "synthetic-private-turnstile-secret";
+  process.env.PUBLIC_BASE_URL = "https://afterstage.ar";
+  process.env.NODE_ENV = "test";
+
+  const counts = new Map<string, number>();
+  const store = {
+    findActiveUser: async () => undefined,
+    consumeRateLimit: async (bucket: string, limit: number) => {
+      const count = (counts.get(bucket) ?? 0) + 1;
+      counts.set(bucket, count);
+      return { allowed: count <= limit, retryAfterSeconds: 60, remaining: Math.max(0, limit - count) };
+    },
+  };
+  const limiter = createDistributedLoginRateLimit(store);
+  const invoke = async () => {
+    const req = { ip: "192.0.2.4", body: { identifier: "synthetic@example.test" } } as any;
+    let proceeded = false;
+    await limiter(
+      req,
+      {
+        setHeader() {},
+        status() {
+          return this;
+        },
+        json() {},
+      } as any,
+      () => {
+        proceeded = true;
+      },
+    );
+    assert.equal(proceeded, true);
+    return isLoginCaptchaRequired(req);
+  };
+  assert.equal(adaptiveLoginCaptchaEnabled(), true);
+  assert.equal(await invoke(), false);
+  assert.equal(await invoke(), false);
+  assert.equal(await invoke(), true);
+  assert.equal(loginCaptchaSiteKey(), "synthetic-public-site-key");
+
+  let sentBody = "";
+  const provider: typeof fetch = async (input, init) => {
+    assert.equal(String(input), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    sentBody = String(init?.body);
+    return new Response(JSON.stringify({ success: true, hostname: "afterstage.ar", action: "login" }), { status: 200 });
+  };
+  assert.equal(await verifyAdaptiveLoginCaptcha("synthetic-challenge-token", "192.0.2.4", provider), true);
+  assert.equal(new URLSearchParams(sentBody).get("secret"), process.env.TURNSTILE_SECRET_KEY);
+  assert.equal(new URLSearchParams(sentBody).get("response"), "synthetic-challenge-token");
+  const wrongHostname: typeof fetch = async () =>
+    new Response(JSON.stringify({ success: true, hostname: "attacker.example", action: "login" }), { status: 200 });
+  assert.equal(await verifyAdaptiveLoginCaptcha("synthetic-token", undefined, wrongHostname), false);
+  const wrongAction: typeof fetch = async () =>
+    new Response(JSON.stringify({ success: true, hostname: "afterstage.ar", action: "register" }), { status: 200 });
+  assert.equal(await verifyAdaptiveLoginCaptcha("synthetic-token", undefined, wrongAction), false);
+  await assert.rejects(
+    () =>
+      verifyAdaptiveLoginCaptcha("synthetic-token", undefined, async () => {
+        throw new Error("offline");
+      }),
+    LoginCaptchaUnavailable,
+  );
+  delete process.env.TURNSTILE_SECRET_KEY;
+  assert.throws(() => loginCaptchaSiteKey(), LoginCaptchaUnavailable);
 });

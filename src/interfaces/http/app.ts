@@ -49,6 +49,8 @@ import {
   clearAuthCookie,
   createBrowserSession,
   createDistributedLoginRateLimit,
+  isLoginCaptchaRequired,
+  loginCaptchaSiteKey,
   configureUserDirectory,
   decryptAuthSecret,
   getRefreshTokenFromRequest,
@@ -64,10 +66,12 @@ import {
   correlationIdMiddleware,
   revokeSessionFromRequest,
   SessionVerificationUnavailable,
+  LoginCaptchaUnavailable,
   requireRole,
   requirePermission,
   requireSecureTransport,
   userForWorkspace,
+  verifyAdaptiveLoginCaptcha,
   hasPermission,
   securityHeaders,
   type ManagedUser,
@@ -983,8 +987,40 @@ export const createApp = async (
         identifier: z.string().min(1).max(180),
         keyId: z.string().length(16),
         passwordCiphertext: z.string().min(1).max(4096),
+        captchaToken: z.string().max(4096).optional(),
       })
       .parse(request.body);
+    if (isLoginCaptchaRequired(request)) {
+      let siteKey: string;
+      try {
+        const configuredSiteKey = loginCaptchaSiteKey();
+        if (!configuredSiteKey) throw new LoginCaptchaUnavailable();
+        siteKey = configuredSiteKey;
+      } catch {
+        response.status(503).json({ error: "La protección adicional de acceso no está disponible" });
+        return;
+      }
+      if (!input.captchaToken) {
+        response.status(428).json({
+          error: "Completá la verificación adicional para continuar.",
+          captcha: { required: true, provider: "turnstile", siteKey },
+        });
+        return;
+      }
+      try {
+        const verified = await verifyAdaptiveLoginCaptcha(input.captchaToken, request.ip);
+        if (!verified) {
+          response.status(400).json({
+            error: "La verificación venció o no fue válida. Intentá nuevamente.",
+            captcha: { required: true, invalid: true, provider: "turnstile", siteKey },
+          });
+          return;
+        }
+      } catch {
+        response.status(503).json({ error: "La protección adicional de acceso no está disponible" });
+        return;
+      }
+    }
     let password: string;
     try {
       password = decryptAuthSecret(input.passwordCiphertext, input.keyId);
