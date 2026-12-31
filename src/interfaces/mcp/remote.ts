@@ -1532,6 +1532,12 @@ export const createRemoteMcpServer = (
       inputSchema: {
         days: z.number().int().min(1).max(35).default(30),
         limit: z.number().int().min(1).max(100).default(50),
+        pillar: z.string().trim().min(1).max(120).optional(),
+        topic: z.string().trim().min(1).max(160).optional(),
+        format: z.enum(["article", "post", "carousel", "reel", "story"]).optional(),
+        city: z.string().trim().min(1).max(120).optional(),
+        audienceAge: z.string().trim().min(1).max(80).optional(),
+        dayType: z.enum(["normal", "extra"]).optional(),
       },
       outputSchema: z.object({
         asOf: z.string(),
@@ -1539,6 +1545,7 @@ export const createRemoteMcpServer = (
         total: z.number(),
         items: z.array(z.unknown()),
         aggregates: z.array(z.unknown()),
+        cohorts: z.array(z.unknown()),
         followers: z.record(z.string(), z.unknown()),
       }),
       annotations: { readOnlyHint: true },
@@ -1546,7 +1553,7 @@ export const createRemoteMcpServer = (
         securitySchemes: [{ type: "oauth2", scopes: ["instagram:metrics"] }],
       },
     },
-    async ({ days, limit }, extra) => {
+    async ({ days, limit, pillar, topic, format, city, audienceAge, dayType }, extra) => {
       const actor = authFromExtra(extra, "instagram:metrics");
       if (
         !actor.roles.includes("admin") &&
@@ -1554,7 +1561,9 @@ export const createRemoteMcpServer = (
         !actor.permissions.includes("instagram:metrics")
       )
         throw new Error("Se requiere permiso de métricas de Instagram");
-      return textResult(await manager.instagramGrowth({ days, limit }));
+      return textResult(
+        await manager.instagramGrowth({ days, limit, pillar, topic, format, city, audienceAge, dayType }),
+      );
     },
   );
 

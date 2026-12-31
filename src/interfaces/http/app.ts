@@ -2607,6 +2607,12 @@ export const createApp = async (
       .object({
         days: z.coerce.number().int().min(1).max(35).default(30),
         limit: z.coerce.number().int().min(1).max(100).default(50),
+        pillar: z.string().trim().min(1).max(120).optional(),
+        topic: z.string().trim().min(1).max(160).optional(),
+        format: z.enum(["article", "post", "carousel", "reel", "story"]).optional(),
+        city: z.string().trim().min(1).max(120).optional(),
+        audienceAge: z.string().trim().min(1).max(80).optional(),
+        dayType: z.enum(["normal", "extra"]).optional(),
       })
       .parse(request.query);
     response.json(await manager.instagramGrowth(query));

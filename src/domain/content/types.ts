@@ -124,6 +124,18 @@ export const contentInputSchema = z.object({
   socialTemplateData: z.record(z.string(), z.string().max(500)).optional(),
   socialRenderedAt: z.string().datetime().nullable().optional(),
   visualSource: z.enum(["brand_graphic", "photograph"]).optional(),
+  editorialMetadata: z
+    .object({
+      pillar: z.string().trim().min(1).max(120).optional(),
+      topic: z.string().trim().min(1).max(160).optional(),
+      city: z.string().trim().min(1).max(120).optional(),
+      audienceAge: z.string().trim().min(1).max(80).optional(),
+      dayType: z.enum(["normal", "extra"]).optional(),
+      hypothesis: z.string().trim().max(500).optional(),
+      experiment: z.string().trim().max(500).optional(),
+      nextStep: z.string().trim().max(500).optional(),
+    })
+    .optional(),
   requiresRealPhoto: z.boolean().optional(),
   socialSlides: z
     .array(z.object({ text: z.string().max(180), source: assetSchema }))

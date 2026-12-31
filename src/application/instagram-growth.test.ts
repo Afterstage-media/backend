@@ -102,3 +102,42 @@ test("aprovecha la lectura anterior observada y descarta campos sin observed", (
   post.instagramMetrics = { ...metrics(now), observed: undefined };
   assert.equal(analyzeInstagramGrowth([post], [], { days: 7, limit: 10 }, now).items[0]!.windows[1]!.metrics, null);
 });
+
+test("construye cohortes editoriales sintéticas sin convertir métricas ausentes en cero", () => {
+  const first = item("cohort-a", 30);
+  first.editorialMetadata = { pillar: "agenda útil", city: "Ciudad A", dayType: "normal", hypothesis: "H1" };
+  const second = item("cohort-b", 30);
+  second.editorialMetadata = { pillar: "agenda útil", city: "Ciudad A", dayType: "normal" };
+  const removed = item("cohort-removed", 30);
+  removed.editorialMetadata = first.editorialMetadata;
+  removed.instagramRemoval = {
+    status: "removed",
+    mediaId: "ig-cohort-removed",
+    actorId: "fixture",
+    reason: "fixture",
+    reportedAt: date(now),
+  };
+  observe(first, 24, ["reach", "shares"]);
+  first.instagramMetrics = { ...first.instagramMetrics!, reach: 100, shares: 5 };
+  first.instagramMetricObservations![0]!.metrics = first.instagramMetrics;
+  observe(second, 24, ["reach", "saves"]);
+  second.instagramMetrics = { ...second.instagramMetrics!, reach: 50, saves: 2 };
+  second.instagramMetricObservations![0]!.metrics = second.instagramMetrics;
+  observe(removed, 24, ["reach", "shares", "saves"]);
+  const result = analyzeInstagramGrowth(
+    [first, second, removed],
+    [],
+    { days: 7, limit: 10, pillar: "agenda útil" },
+    now,
+  );
+  assert.equal(result.total, 3);
+  assert.equal(result.items.find((entry) => entry.id === "cohort-removed")!.publicationState, "retired");
+  const pillar = result.cohorts.find((entry) => "pillar" in entry && entry.pillar === "agenda útil")!;
+  const day = pillar.windows.find((entry) => entry.window === "24h")!;
+  assert.equal(day.n, 2);
+  assert.equal(day.medianReach, 75);
+  assert.equal(day.sharesPer100Reach.n, 1);
+  assert.equal(day.sharesPer100Reach.medianPer100Reach, 5);
+  assert.equal(day.savesPer100Reach.n, 1);
+  assert.equal(day.savesPer100Reach.medianPer100Reach, 4);
+});
