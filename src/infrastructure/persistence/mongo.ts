@@ -274,11 +274,9 @@ class MongoEditorialCatalogStore implements EditorialCatalogRepository {
     private readonly candidates: Collection<MongoRecord>,
   ) {}
   async init() {
-    await Promise.all([
-      this.feeds.createIndex({ _id: 1 }, { unique: true }),
-      this.candidates.createIndex({ _id: 1 }, { unique: true }),
-      this.candidates.createIndex({ publishedAt: -1 }),
-    ]);
+    // MongoDB creates the unique _id index for every collection automatically.
+    // Re-declaring it with unique:true is rejected by supported server versions.
+    await this.candidates.createIndex({ publishedAt: -1 });
   }
   async get() {
     return {
