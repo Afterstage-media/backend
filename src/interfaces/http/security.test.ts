@@ -279,6 +279,11 @@ test("rota JWT web con kid allowlisted y verifica sólo tokens legacy dentro de 
   assert.equal(await actorFromJwt(legacy), undefined);
   process.env.JWT_SIGNING_KEY = process.env.JWT_SECRET;
   assert.throws(() => issueAccessToken(user), /rotación JWT/);
+  process.env.JWT_SIGNING_KEY = "another-separate-current-jwt-web-key-fixture";
+  const futureActivation = Date.now() + 60_000;
+  process.env.JWT_KEY_ROTATION_ACTIVATED_AT = new Date(futureActivation).toISOString();
+  process.env.JWT_LEGACY_VERIFY_UNTIL = new Date(futureActivation + 900_000).toISOString();
+  assert.throws(() => issueAccessToken(user), /rotación JWT/);
 });
 
 test("autentica contraseñas con scrypt y emite JWT de corta duración", async () => {
