@@ -79,6 +79,14 @@ import {
 import type { PlatformRepository } from "./platform-store.js";
 import { MongoSocialTemplateStore, type SocialSettingsDoc } from "./social-templates.js";
 import { MongoSocialSeriesStore } from "./social-series.js";
+import {
+  editorialCatalog,
+  editorialCandidateSchema,
+  editorialFeedSchema,
+  type EditorialCandidate,
+  type EditorialCatalogRepository,
+  type EditorialFeed,
+} from "../../domain/content/editorial-catalog.js";
 import { AiNewsManager, type AiNewsStore } from "../../application/ai-news-manager.js";
 import type { EditorialAutomationRun } from "../../application/editorial-scheduler.js";
 import { MongoBugReportStore } from "./mongo-bug-reports.js";
@@ -257,6 +265,47 @@ class MongoAiNewsStore implements AiNewsStore {
         ? (run.notes as Awaited<ReturnType<NonNullable<AiNewsStore["weeklyRunHistory"]>>>[number]["notes"])
         : [],
     }));
+  }
+}
+
+class MongoEditorialCatalogStore implements EditorialCatalogRepository {
+  constructor(
+    private readonly feeds: Collection<MongoRecord>,
+    private readonly candidates: Collection<MongoRecord>,
+  ) {}
+  async init() {
+    await Promise.all([
+      this.feeds.createIndex({ _id: 1 }, { unique: true }),
+      this.candidates.createIndex({ _id: 1 }, { unique: true }),
+      this.candidates.createIndex({ publishedAt: -1 }),
+    ]);
+  }
+  async get() {
+    return {
+      catalog: editorialCatalog,
+      feeds: (await this.feeds.find().sort({ name: 1 }).toArray()).map(
+        ({ _id, ...item }) => ({ ...item, id: _id }) as unknown as EditorialFeed,
+      ),
+    };
+  }
+  async saveFeed(input: EditorialFeed) {
+    const feed = editorialFeedSchema.parse(input);
+    const { id, ...fields } = feed;
+    await this.feeds.updateOne({ _id: id }, { $set: fields, $setOnInsert: { _id: id } }, { upsert: true });
+  }
+  async removeFeed(id: string) {
+    return (await this.feeds.deleteOne({ _id: id })).deletedCount > 0;
+  }
+  async saveCandidates(inputs: EditorialCandidate[]) {
+    for (const input of inputs) {
+      const item = editorialCandidateSchema.parse(input);
+      await this.candidates.updateOne({ _id: item.id }, { $set: { ...item, _id: item.id } }, { upsert: true });
+    }
+  }
+  async listCandidates(limit = 100) {
+    return (await this.candidates.find().sort({ publishedAt: -1 }).limit(limit).toArray()).map(
+      ({ _id, ...item }) => ({ ...item, id: _id }) as unknown as EditorialCandidate,
+    );
   }
 }
 const timestamps = () => new Date().toISOString();
@@ -1305,6 +1354,7 @@ export type MongoPersistence = {
   socialSeries: MongoSocialSeriesStore;
   instagramTrustedCollaborators: MongoInstagramTrustedCollaboratorStore;
   aiNews: MongoAiNewsStore;
+  editorialCatalog: MongoEditorialCatalogStore;
   bugReports: MongoBugReportStore;
 };
 
@@ -1359,6 +1409,10 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     db.collection<MongoRecord>("ai_news_items"),
     db.collection<MongoRecord>("ai_news_weekly_automation"),
   );
+  const editorialCatalogStore = new MongoEditorialCatalogStore(
+    db.collection<MongoRecord>("editorial_catalog_feeds"),
+    db.collection<MongoRecord>("editorial_candidate_radar"),
+  );
   const bugReports = new MongoBugReportStore(db.collection("bug_reports"));
   await Promise.all([
     content.init(),
@@ -1376,6 +1430,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     socialSeries.init(),
     instagramTrustedCollaborators.init(),
     aiNews.init(),
+    editorialCatalogStore.init(),
     bugReports.init(),
   ]);
   await instagramTrustedCollaborators.seedDefaultsOnce(["carlamagnolph", "fede.markoo.ph", "carrjmok"]);
@@ -1394,6 +1449,7 @@ export const createMongoPersistence = async (): Promise<MongoPersistence | undef
     socialSeries,
     instagramTrustedCollaborators,
     aiNews,
+    editorialCatalog: editorialCatalogStore,
     bugReports,
     mediaAssets,
     platform,
@@ -1427,6 +1483,7 @@ export const createManagers = async () => {
     editorialVoice: persistence?.editorialVoice,
     mail: persistence?.mail,
     aiNews: persistence ? new AiNewsManager(persistence.aiNews, undefined, persistence.socialTemplates) : undefined,
+    editorialCatalog: persistence?.editorialCatalog,
     bugReports: persistence ? new BugReportManager(persistence.bugReports) : undefined,
   };
 };

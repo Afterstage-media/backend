@@ -18,6 +18,7 @@ import { MemorySocialTemplateStore } from "../../infrastructure/persistence/soci
 import { MemorySocialSeriesStore } from "../../infrastructure/persistence/social-series.js";
 import { PlatformManager } from "../../application/platform-manager.js";
 import { PlatformStore } from "../../infrastructure/persistence/platform-store.js";
+import { MemoryEditorialCatalogStore } from "../../infrastructure/persistence/editorial-catalog-store.js";
 import { createRemoteMcpServer } from "./remote.js";
 
 const authInfo = (roles: string[]) => ({
@@ -66,6 +67,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
   const socialTemplates = new MemorySocialTemplateStore();
   await socialTemplates.init();
   const socialSeries = new MemorySocialSeriesStore();
+  const editorialCatalogStore = new MemoryEditorialCatalogStore();
   const instagramCollaborators = {
     init: async () => undefined,
     list: async () => [],
@@ -118,6 +120,14 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     undefined,
     socialSeries,
     platform,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    editorialCatalogStore,
   );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let currentAuth = authInfo(["editor"]);
@@ -132,6 +142,11 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.deepEqual(
       tools.tools.map((tool) => tool.name).sort(),
       [
+        "obtener_catalogo_editorial",
+        "configurar_fuente_editorial",
+        "actualizar_radar_editorial",
+        "listar_radar_editorial",
+        "rankear_pool_editorial",
         "analizar_novedades_gemini",
         "crear_copy_gemini",
         "crear_paquete_novedad_gemini",
@@ -228,6 +243,30 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "revisar_derechos_foto_instagram",
       ].sort(),
     );
+    const catalog = await client.callTool({ name: "obtener_catalogo_editorial", arguments: {} });
+    assert.equal(catalog.isError, undefined);
+    const feed = {
+      id: "fixture-feed",
+      pillarId: "descubrimientos",
+      name: "Fuente fixture",
+      url: "https://example.org/rss",
+      enabled: true,
+      maxItems: 3,
+      region: "Rosario",
+      genre: "indie",
+    };
+    const configured = await client.callTool({ name: "configurar_fuente_editorial", arguments: { feed } });
+    assert.equal(configured.isError, undefined);
+    const deniedAuth = currentAuth;
+    currentAuth = authInfo(["auditor"]);
+    const denied = await client.callTool({
+      name: "configurar_fuente_editorial",
+      arguments: { feed: { ...feed, id: "denied" } },
+    });
+    assert.equal(denied.isError, true);
+    currentAuth = deniedAuth;
+    const radar = await client.callTool({ name: "listar_radar_editorial", arguments: { limit: 5 } });
+    assert.equal(radar.isError, undefined);
     const instagramReplyTool = tools.tools.find((tool) => tool.name === "instagram_responder_mensaje");
     assert.deepEqual(
       ((instagramReplyTool?.inputSchema as { required?: string[] } | undefined)?.required ?? []).sort(),
@@ -1001,6 +1040,11 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "crear_ruta_correo",
         "eliminar_ruta_correo",
         "get_profile",
+        "obtener_catalogo_editorial",
+        "configurar_fuente_editorial",
+        "actualizar_radar_editorial",
+        "listar_radar_editorial",
+        "rankear_pool_editorial",
         "listar_notas",
         "listar_plantillas_sociales",
         "obtener_estandares_publicaciones",

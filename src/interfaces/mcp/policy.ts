@@ -146,6 +146,11 @@ export const toolScopes: Record<string, readonly McpScope[]> = {
   listar_novedades_scrapeadas: ["notes:read"],
   analizar_novedades_gemini: ["notes:write"],
   crear_copy_gemini: ["notes:write"],
+  obtener_catalogo_editorial: ["notes:read"],
+  configurar_fuente_editorial: ["notes:write"],
+  actualizar_radar_editorial: ["notes:write"],
+  listar_radar_editorial: ["notes:read"],
+  rankear_pool_editorial: ["notes:write"],
 };
 
 // Additional restrictions beyond the OAuth scope. Unregistered tools are denied.
@@ -162,6 +167,11 @@ const restrictedTools: Record<string, readonly Role[]> = {
   listar_novedades_scrapeadas: ["admin", "editor", "press", "auditor"],
   analizar_novedades_gemini: ["admin", "editor"],
   crear_copy_gemini: ["admin", "editor"],
+  obtener_catalogo_editorial: ["admin", "editor", "press", "auditor"],
+  configurar_fuente_editorial: ["admin", "editor"],
+  actualizar_radar_editorial: ["admin", "editor"],
+  listar_radar_editorial: ["admin", "editor", "press", "auditor"],
+  rankear_pool_editorial: ["admin", "editor"],
   instagram_listar_conversaciones: ["admin"],
   instagram_leer_mensajes: ["admin"],
   instagram_responder_mensaje: ["admin"],
@@ -357,6 +367,11 @@ export const legacyToolNames: readonly string[] = [
   "listar_novedades_scrapeadas",
   "analizar_novedades_gemini",
   "crear_copy_gemini",
+  "obtener_catalogo_editorial",
+  "configurar_fuente_editorial",
+  "actualizar_radar_editorial",
+  "listar_radar_editorial",
+  "rankear_pool_editorial",
 ];
 
 export const legacyGrantedTools = (actor: Pick<Actor, "roles" | "permissions">, scopes: readonly string[]): string[] =>
