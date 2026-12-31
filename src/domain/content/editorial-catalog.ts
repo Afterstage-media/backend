@@ -74,12 +74,15 @@ export const editorialCandidateSchema = z.object({
   scale: z.enum(["emergente", "independiente", "regional", "masiva", "no-especificada"]).default("no-especificada"),
   publishedAt: z.string().datetime().optional(),
   eventAt: z.string().datetime().optional(),
+  evergreen: z.boolean().default(false),
+  revalidatedAt: z.string().datetime().optional(),
   sources: z
     .array(
       z.object({
         name: z.string().min(1).max(120),
         url: z.string().url(),
         kind: z.enum(["primaria", "secundaria", "observacion"]),
+        reliable: z.boolean().default(false),
       }),
     )
     .min(1)
@@ -90,6 +93,17 @@ export const editorialCandidateSchema = z.object({
       kind: z.enum(["promo-legitima", "foto-propia", "archivo-licenciado", "grafica-original", "sin-visual"]),
       sourceUrl: z.string().url().optional(),
       rightsNote: z.string().max(300).optional(),
+      credit: z.string().trim().max(200).optional(),
+      rightsBasis: z.enum(["artist-provided", "licensed", "permission", "public-domain", "owned", "other"]).optional(),
+      correspondence: z
+        .object({
+          matchesTopic: z.boolean(),
+          identity: z.string().max(180),
+          context: z.string().max(240),
+          qualityScore: z.number().int().min(1).max(5),
+          reviewedAt: z.string().datetime(),
+        })
+        .optional(),
       intactArtwork: z.boolean().default(false),
     })
     .default({ kind: "sin-visual", intactArtwork: false }),
@@ -118,10 +132,11 @@ export interface EditorialCatalogRepository {
 }
 
 export const editorialCatalog = {
-  version: 1,
+  version: 2,
   voice: "Medio musical argentino, cercano y preciso; rioplatense natural, sin hype ni voz de gacetilla.",
   selection: {
     freshnessDays: 30,
+    evergreenRevalidationDays: 90,
     staleEventDays: 2,
     requireVerifiedFacts: true,
     requirePublicSource: true,
@@ -146,7 +161,9 @@ export const editorialCatalog = {
     "Excluir efemérides sin relevancia y datos dudosos.",
     "Atribuir los hechos a fuentes verificables.",
     "No reproducir música ni letras.",
-    "Usar material promocional legítimo; preservar intacto el afiche.",
+    "Usar visual pertinente y de procedencia/crédito documentados; no exigir que provenga de una fuente oficial.",
+    "La verificación de imagen evalúa identidad, contexto y calidad; no inventa autoría ni confunde relevancia con licencia.",
+    "Preservar intactos los afiches; no exigir afiche oficial para historias, descubrimientos o curiosidades.",
     "No publicar candidatos sintéticos.",
   ],
 };
@@ -161,32 +178,40 @@ export function rankEditorialCandidates(input: unknown[], now = new Date()) {
   for (const candidate of parsed) counts.set(candidate.pillarId, (counts.get(candidate.pillarId) ?? 0) + 1);
   return parsed
     .map((candidate) => {
-      const dates = [candidate.publishedAt, candidate.eventAt]
-        .filter(Boolean)
-        .map((value) => new Date(value!).getTime());
-      const ageDays = dates.length ? Math.max(0, (now.getTime() - Math.max(...dates)) / day) : 365;
+      const freshnessDate = candidate.evergreen ? candidate.revalidatedAt : candidate.publishedAt;
+      const ageDays = freshnessDate ? Math.max(0, (now.getTime() - new Date(freshnessDate).getTime()) / day) : 365;
+      const staleEvergreen = candidate.evergreen && ageDays > editorialCatalog.selection.evergreenRevalidationDays;
       const staleEvent = Boolean(
         candidate.eventAt &&
         new Date(candidate.eventAt).getTime() < now.getTime() - editorialCatalog.selection.staleEventDays * day,
       );
-      const verified =
-        candidate.verifiedFacts.length > 0 && candidate.sources.some((source) => source.kind === "primaria");
+      const verified = candidate.verifiedFacts.length > 0 && candidate.sources.some((source) => source.reliable);
       const visualReady =
-        candidate.visual.kind === "sin-visual" || Boolean(candidate.visual.sourceUrl && candidate.visual.rightsNote);
+        candidate.visual.kind === "sin-visual" ||
+        Boolean(
+          candidate.visual.sourceUrl &&
+          candidate.visual.rightsNote &&
+          candidate.visual.credit &&
+          candidate.visual.rightsBasis &&
+          candidate.visual.correspondence?.matchesTopic &&
+          candidate.visual.correspondence.qualityScore >= 3,
+        );
       const score = Math.round(
         Math.max(0, 100 - ageDays * 3) * 0.3 +
           (staleEvent ? 0 : 75) * 0.25 +
           (verified ? 85 : 20) * 0.3 +
           Math.max(20, 100 - (counts.get(candidate.pillarId) ?? 1) * 12) * 0.15,
       );
-      const eligible = !staleEvent && verified && visualReady && !candidate.published && candidate.draft;
+      const eligible =
+        !staleEvent && !staleEvergreen && verified && visualReady && !candidate.published && candidate.draft;
       return {
         ...candidate,
         score,
         eligible,
         reasons: [
           staleEvent ? "fecha pasada" : "",
-          !verified ? "falta verificación primaria" : "",
+          staleEvergreen ? "candidato evergreen requiere revalidación" : "",
+          !verified ? "faltan hechos respaldados por una fuente marcada como confiable" : "",
           !visualReady ? "falta procedencia/derechos visuales" : "",
           eligible ? "lista para generar borrador de prueba" : "requiere revisión o fuente adicional",
         ].filter(Boolean),

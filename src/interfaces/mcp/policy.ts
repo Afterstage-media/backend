@@ -151,6 +151,7 @@ export const toolScopes: Record<string, readonly McpScope[]> = {
   actualizar_radar_editorial: ["notes:write"],
   listar_radar_editorial: ["notes:read"],
   rankear_pool_editorial: ["notes:write"],
+  guardar_candidato_evergreen: ["notes:write"],
 };
 
 // Additional restrictions beyond the OAuth scope. Unregistered tools are denied.
@@ -172,6 +173,7 @@ const restrictedTools: Record<string, readonly Role[]> = {
   actualizar_radar_editorial: ["admin", "editor"],
   listar_radar_editorial: ["admin", "editor", "press", "auditor"],
   rankear_pool_editorial: ["admin", "editor"],
+  guardar_candidato_evergreen: ["admin", "editor"],
   instagram_listar_conversaciones: ["admin"],
   instagram_leer_mensajes: ["admin"],
   instagram_responder_mensaje: ["admin"],
@@ -372,6 +374,7 @@ export const legacyToolNames: readonly string[] = [
   "actualizar_radar_editorial",
   "listar_radar_editorial",
   "rankear_pool_editorial",
+  "guardar_candidato_evergreen",
 ];
 
 export const legacyGrantedTools = (actor: Pick<Actor, "roles" | "permissions">, scopes: readonly string[]): string[] =>
