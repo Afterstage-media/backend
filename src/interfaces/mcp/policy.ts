@@ -395,6 +395,114 @@ export const legacyToolNames: readonly string[] = [
   "guardar_candidato_evergreen",
 ];
 
+// Proof-only snapshot of the complete automatically generated OAuth catalog at
+// the last pre-refresh release (2026-12-30). It is not used as an authorization
+// list. Keep it frozen so only an exact historical full-catalog grant migrates;
+// a restricted list remains explicit as tools evolve.
+const completeLegacyCatalogSnapshot: readonly string[] = [
+  "obtener_versiones_deployadas",
+  "get_profile",
+  "obtener_nota",
+  "listar_notas",
+  "consultar_borradores",
+  "obtener_estadisticas",
+  "listar_agenda",
+  "crear_evento",
+  "actualizar_evento",
+  "eliminar_evento",
+  "crear_contacto_prensa",
+  "actualizar_contacto_prensa",
+  "eliminar_contacto_prensa",
+  "gestionar_acreditacion",
+  "eliminar_acreditacion",
+  "crear_cobertura",
+  "actualizar_cobertura",
+  "eliminar_cobertura",
+  "ejecutar_seguimientos_prensa",
+  "obtener_dossier_prensa",
+  "actualizar_dossier_prensa",
+  "buscar_directorio",
+  "crear_contacto",
+  "actualizar_contacto",
+  "listar_reemplazos",
+  "crear_busqueda_reemplazo",
+  "actualizar_busqueda_reemplazo",
+  "eliminar_busqueda_reemplazo",
+  "listar_postulaciones_reemplazo",
+  "asignar_postulacion_reemplazo",
+  "crear_nota",
+  "crear_reporte_bug",
+  "listar_reportes_bug",
+  "listar_reportes_bug_admin",
+  "resolver_reporte_bug",
+  "recompartir_nota_instagram",
+  "publicar_nota_instagram",
+  "crear_carrusel_instagram",
+  "crear_grafica_tipografica_instagram",
+  "buscar_fotos_instagram",
+  "revisar_derechos_foto_instagram",
+  "crear_pieza_instagram",
+  "crear_serie_social",
+  "actualizar_serie_social",
+  "listar_series_sociales",
+  "crear_borrador_serie_social",
+  "listar_plantillas_sociales",
+  "corregir_lamina_instagram",
+  "agregar_imagenes_nota",
+  "modificar_nota",
+  "actualizar_nota",
+  "cambiar_estado_nota",
+  "obtener_voz_notero",
+  "actualizar_voz_notero",
+  "listar_rutas_correo",
+  "listar_blacklist_correo",
+  "actualizar_blacklist_correo",
+  "listar_conversaciones_correo",
+  "leer_conversacion_correo",
+  "responder_conversacion_correo",
+  "crear_ruta_correo",
+  "actualizar_ruta_correo",
+  "eliminar_ruta_correo",
+  "instagram_listar_conversaciones",
+  "instagram_leer_mensajes",
+  "instagram_responder_mensaje",
+  "instagram_listar_comentarios",
+  "instagram_responder_comentario",
+  "instagram_like_comentario",
+  "listar_colaboradores_confiables_instagram",
+  "agregar_colaborador_confiable_instagram",
+  "quitar_colaborador_confiable_instagram",
+  "obtener_estado_plataforma",
+  "gestionar_operacion_plataforma",
+  "listar_fuentes_novedades",
+  "buscar_novedades_semana",
+  "estado_automatizacion_novedades",
+  "crear_paquete_novedad_gemini",
+  "generar_borrador_novedad",
+  "guardar_fuente_novedades",
+  "eliminar_fuente_novedades",
+  "scrapear_novedades",
+  "listar_novedades_scrapeadas",
+  "analizar_novedades_gemini",
+  "crear_copy_gemini",
+];
+
+export const completeLegacyCatalogTools = (actor: Pick<Actor, "roles" | "permissions">, scopes: readonly string[]) =>
+  completeLegacyCatalogSnapshot.filter((name) => canUseTool(actor, scopes, name)).sort();
+
+export const matchesCompleteLegacyCatalogGrant = (
+  actor: Pick<Actor, "roles" | "permissions">,
+  scopes: readonly string[],
+  grantedTools: readonly string[] | undefined,
+): boolean => {
+  if (!grantedTools || new Set(grantedTools).size !== grantedTools.length) return false;
+  const expected = completeLegacyCatalogTools(actor, scopes);
+  const actual = [...grantedTools].sort();
+  return (
+    expected.length > 0 && expected.length === actual.length && expected.every((name, index) => name === actual[index])
+  );
+};
+
 export const legacyGrantedTools = (actor: Pick<Actor, "roles" | "permissions">, scopes: readonly string[]): string[] =>
   legacyToolNames.filter((name) => {
     const adminOnly =

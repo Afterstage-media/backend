@@ -213,7 +213,12 @@ const profileOutputSchema = z.object({
   permissions: z.array(z.string()),
   consentedScopes: z.array(z.string()),
   toolGrantPolicy: z.enum(["scope_derived", "explicit"]),
-  toolGrantPolicySource: z.enum(["token_metadata", "legacy_saved_list", "legacy_scope_derived"]),
+  toolGrantPolicySource: z.enum([
+    "token_metadata",
+    "legacy_saved_list",
+    "legacy_scope_derived",
+    "legacy_full_catalog_snapshot",
+  ]),
   explicitlyGrantedTools: z.array(z.string()),
   effectiveToolNames: z.array(z.string()),
 });
@@ -776,12 +781,18 @@ export const createRemoteMcpServer = (
           : hasGrantList
             ? "explicit"
             : "scope_derived";
+      const rawGrantPolicySource = identity.toolGrantPolicySource;
       const toolGrantPolicySource =
-        rawGrantPolicy === "scope_derived" || rawGrantPolicy === "explicit"
-          ? "token_metadata"
-          : hasGrantList
-            ? "legacy_saved_list"
-            : "legacy_scope_derived";
+        rawGrantPolicySource === "token_metadata" ||
+        rawGrantPolicySource === "legacy_saved_list" ||
+        rawGrantPolicySource === "legacy_scope_derived" ||
+        rawGrantPolicySource === "legacy_full_catalog_snapshot"
+          ? rawGrantPolicySource
+          : rawGrantPolicy === "scope_derived" || rawGrantPolicy === "explicit"
+            ? "token_metadata"
+            : hasGrantList
+              ? "legacy_saved_list"
+              : "legacy_scope_derived";
       const rawGrantedTools = identity.grantedTools;
       const grantedTools = Array.isArray(rawGrantedTools)
         ? rawGrantedTools.filter((name: unknown): name is string => typeof name === "string")

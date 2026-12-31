@@ -128,7 +128,13 @@ test("UI y MCP aplican permisos vigentes por workspace y límites del grant", as
     const data = body.split("\n").find((line) => line.startsWith("data: "));
     return {
       status: result.status,
-      body: JSON.parse(data ? data.slice(6) : body) as { result?: { tools?: { name: string }[]; isError?: boolean } },
+      body: JSON.parse(data ? data.slice(6) : body) as {
+        result?: {
+          tools?: { name: string }[];
+          isError?: boolean;
+          structuredContent?: { effectiveToolNames?: string[] };
+        };
+      },
     };
   };
   const names = async (token: string) =>
@@ -141,9 +147,16 @@ test("UI y MCP aplican permisos vigentes por workspace y límites del grant", as
     });
   const web = issueAccessToken(userForWorkspace(user)!);
   assert.equal((await ui(web, "/api/content")).status, 200);
-  assert.ok((await names(tokens.access_token)).includes("crear_nota"));
-  assert.ok((await names(tokens.access_token)).includes("listar_notas"));
-  assert.ok(!(await names(tokens.access_token)).includes("publicar_nota_instagram"));
+  const connectedTools = await names(tokens.access_token);
+  assert.ok(connectedTools.includes("crear_nota"));
+  assert.ok(connectedTools.includes("listar_notas"));
+  assert.ok(!connectedTools.includes("publicar_nota_instagram"));
+  const profile = await rpc(tokens.access_token, "tools/call", {
+    name: "get_profile",
+    arguments: {},
+  });
+  assert.deepEqual(profile.body?.result?.structuredContent?.effectiveToolNames, [...connectedTools].sort());
+  assert.notEqual((await ui(web, "/api/content", "POST")).status, 403);
   const limited = await store.createAccessToken({
     clientId: client.client_id,
     userId: user.id,

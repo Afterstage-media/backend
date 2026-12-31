@@ -19,10 +19,36 @@ import type { McpEventDelivery, McpEventSubscription, McpEventSubscriptionStore 
 import { encryptSecret, decryptSecret } from "../../infrastructure/security/secret-box.js";
 import { userForWorkspace, workspaceId, type Actor, type UserDirectory } from "../http/security.js";
 
-import { availableTools, canUseScope, canUseTool, legacyGrantedTools, mcpScopes, type McpScope } from "./policy.js";
+import {
+  availableTools,
+  canUseScope,
+  canUseTool,
+  legacyGrantedTools,
+  matchesCompleteLegacyCatalogGrant,
+  mcpScopes,
+  type McpScope,
+} from "./policy.js";
 
 export type McpToolGrantPolicy = "scope_derived" | "explicit";
+export type McpToolGrantPolicySource =
+  "token_metadata" | "legacy_saved_list" | "legacy_scope_derived" | "legacy_full_catalog_snapshot";
 export { mcpScopes, mcpScopeRoles, type McpScope } from "./policy.js";
+
+const resolveToolGrantPolicy = (
+  stored: Pick<AccessToken, "toolGrantPolicy" | "toolGrantPolicySource" | "grantedTools">,
+  actor: Pick<Actor, "roles" | "permissions">,
+  scopes: readonly string[],
+): { policy: McpToolGrantPolicy; source: McpToolGrantPolicySource } => {
+  const originalPolicy = stored.toolGrantPolicy ?? (stored.grantedTools === undefined ? "scope_derived" : "explicit");
+  if (stored.toolGrantPolicySource) return { policy: originalPolicy, source: stored.toolGrantPolicySource };
+  if (originalPolicy === "explicit" && matchesCompleteLegacyCatalogGrant(actor, scopes, stored.grantedTools))
+    return { policy: "scope_derived", source: "legacy_full_catalog_snapshot" };
+  if (stored.toolGrantPolicy) return { policy: originalPolicy, source: "token_metadata" };
+  return {
+    policy: originalPolicy,
+    source: stored.grantedTools === undefined ? "legacy_scope_derived" : "legacy_saved_list",
+  };
+};
 
 type PendingAuthorization = {
   id: string;
@@ -53,6 +79,7 @@ type AccessToken = {
   scopes: string[];
   grantedTools?: string[];
   toolGrantPolicy?: McpToolGrantPolicy;
+  toolGrantPolicySource?: McpToolGrantPolicySource;
   workspace?: string;
   resource?: string;
   issuedAt?: number;
@@ -781,6 +808,11 @@ export class McpOAuthProvider implements OAuthServerProvider {
       undefined,
       consumed.grantedTools ?? [],
       consumed.toolGrantPolicy ?? (consumed.grantedTools === undefined ? "scope_derived" : "explicit"),
+      consumed.toolGrantPolicy
+        ? "token_metadata"
+        : consumed.grantedTools === undefined
+          ? "legacy_scope_derived"
+          : "legacy_saved_list",
     );
   }
 
@@ -810,8 +842,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
       return !canUseScope(user, scope);
     });
     if (deniedScope) throw new InvalidGrantError(`El usuario ya no tiene permiso para el scope ${deniedScope}`);
-    const toolGrantPolicy =
-      stored.toolGrantPolicy ?? (stored.grantedTools === undefined ? "scope_derived" : "explicit");
+    const resolvedGrant = resolveToolGrantPolicy(stored, user, stored.scopes);
+    const toolGrantPolicy = resolvedGrant.policy;
     const grantedTools =
       toolGrantPolicy === "scope_derived"
         ? availableTools(user, granted)
@@ -826,6 +858,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       stored.grantId,
       grantedTools,
       toolGrantPolicy,
+      resolvedGrant.source,
     );
   }
 
@@ -839,8 +872,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
       throw new InvalidTokenError("El access token no es válido");
     const user = userForWorkspace(await this.options.users.findActiveUser(stored.userId));
     if (!user || user.active === false) throw new InvalidTokenError("El usuario ya no está activo");
-    const toolGrantPolicy =
-      stored.toolGrantPolicy ?? (stored.grantedTools === undefined ? "scope_derived" : "explicit");
+    const resolvedGrant = resolveToolGrantPolicy(stored, user, stored.scopes);
+    const toolGrantPolicy = resolvedGrant.policy;
     const grantedTools =
       toolGrantPolicy === "scope_derived"
         ? availableTools(user, stored.scopes)
@@ -859,6 +892,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
         permissions: user.permissions,
         grantedTools,
         toolGrantPolicy,
+        toolGrantPolicySource: resolvedGrant.source,
       },
     };
   }
@@ -875,6 +909,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     grantId: string = randomUUID(),
     grantedTools: string[] = [],
     toolGrantPolicy: McpToolGrantPolicy = "explicit",
+    toolGrantPolicySource: McpToolGrantPolicySource = "token_metadata",
   ): Promise<OAuthTokens> {
     const expiresIn = 3600;
     const issuedAt = now();
@@ -885,6 +920,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       scopes,
       grantedTools,
       toolGrantPolicy,
+      toolGrantPolicySource,
       workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,
@@ -897,6 +933,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       scopes,
       grantedTools,
       toolGrantPolicy,
+      toolGrantPolicySource,
       workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,

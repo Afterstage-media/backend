@@ -1328,6 +1328,24 @@ test("get_profile diagnostica scopes, política de grant y tools efectivas de la
 
     currentAuth = {
       ...authInfo(["admin"]),
+      extra: {
+        userId: "editor-1",
+        roles: ["admin"],
+        permissions: [],
+        toolGrantPolicy: "scope_derived",
+        toolGrantPolicySource: "legacy_full_catalog_snapshot",
+        grantedTools: ["get_profile", "listar_notas", "recuperar_fallo_publicacion"],
+      },
+    };
+    const migrated = await client.callTool({ name: "get_profile", arguments: {} });
+    assert.equal(migrated.isError, undefined, JSON.stringify(migrated));
+    assert.equal(
+      (migrated.structuredContent as { toolGrantPolicySource: string }).toolGrantPolicySource,
+      "legacy_full_catalog_snapshot",
+    );
+
+    currentAuth = {
+      ...authInfo(["admin"]),
       scopes: ["notes:read"],
       extra: {
         userId: "editor-1",
