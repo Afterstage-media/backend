@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type ActiveUser, type UserDirectory } from "../http/security.js";
 import { MemoryMcpOAuthStore, McpOAuthProvider, mcpScopeRoles } from "./oauth.js";
+import { completeLegacyCatalogTools } from "./policy.js";
 
 const response = () => {
   const result: { body?: string; redirectTo?: string; redirectStatus?: number } = {};
@@ -212,6 +213,83 @@ test("refresca tools derivadas de scopes actuales y preserva grants explícitos 
   assert.ok(!currentTools.includes("recuperar_fallo_publicacion"));
   assert.ok(!currentTools.includes("actualizar_estandares_publicaciones"));
   assert.deepEqual(explicitAuth.extra?.grantedTools, ["listar_notas"]);
+});
+
+test("migra un snapshot histórico completo a permisos RBAC por usuario y conserva grants limitados", async () => {
+  const user: ActiveUser = { id: "fede-admin-fixture", roles: ["admin"], permissions: [], active: true };
+  const users: UserDirectory = { findActiveUser: async (id) => (id === user.id ? user : undefined) };
+  const resourceUrl = new URL("https://afterstage.test/mcp");
+  const store = new MemoryMcpOAuthStore();
+  const provider = new McpOAuthProvider({
+    store,
+    users,
+    resourceUrl,
+    issuerUrl: new URL("https://afterstage.test/"),
+  });
+  const client = {
+    client_id: "legacy-full-catalog-client",
+    redirect_uris: ["http://127.0.0.1/callback"],
+    token_endpoint_auth_method: "none",
+  };
+  await provider.clientsStore.registerClient(client);
+  const scopes = [
+    "agenda:read",
+    "agenda:write",
+    "directory:read",
+    "directory:write",
+    "instagram:publish",
+    "mail:read",
+    "mail:reply",
+    "mail:write",
+    "notes:read",
+    "notes:write",
+    "platform:read",
+    "platform:write",
+    "replacements:read",
+    "voice:read",
+    "voice:write",
+  ];
+  const oldFullCatalog = completeLegacyCatalogTools(user, scopes);
+  assert.equal(oldFullCatalog.length, 81);
+  const createRefresh = (id: string, grantedTools: string[]) =>
+    store.createRefreshToken({
+      clientId: client.client_id,
+      userId: user.id,
+      scopes,
+      workspace: "afterstage",
+      resource: resourceUrl.href,
+      grantId: id,
+      grantedTools,
+      toolGrantPolicy: "explicit",
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
+
+  const fullRefresh = await createRefresh("historical-full-catalog", oldFullCatalog);
+  const fullTokens = await provider.exchangeRefreshToken(client, fullRefresh, undefined, resourceUrl);
+  const fullAuth = await provider.verifyAccessToken(fullTokens.access_token);
+  assert.equal(fullAuth.extra?.toolGrantPolicy, "scope_derived");
+  assert.equal(fullAuth.extra?.toolGrantPolicySource, "legacy_full_catalog_snapshot");
+  const migratedTools = fullAuth.extra?.grantedTools as string[];
+  assert.ok(migratedTools.includes("recuperar_fallo_publicacion"));
+  assert.ok(migratedTools.includes("listar_cola_revision_ia"));
+  assert.ok(!migratedTools.includes("eliminar_publicacion_instagram"));
+
+  const limitedRefresh = await createRefresh("historical-limited", ["get_profile", "listar_notas"]);
+  const limitedTokens = await provider.exchangeRefreshToken(client, limitedRefresh, undefined, resourceUrl);
+  const limitedAuth = await provider.verifyAccessToken(limitedTokens.access_token);
+  assert.equal(limitedAuth.extra?.toolGrantPolicy, "explicit");
+  assert.equal(limitedAuth.extra?.toolGrantPolicySource, "token_metadata");
+  assert.deepEqual(limitedAuth.extra?.grantedTools, ["get_profile", "listar_notas"]);
+
+  // The migrated grant still follows current RBAC; a role change removes writes
+  // from an otherwise unexpired token and does not restore the saved tool list.
+  user.roles = ["auditor"];
+  const revokedRoleAuth = await provider.verifyAccessToken(fullTokens.access_token);
+  const revokedTools = revokedRoleAuth.extra?.grantedTools as string[];
+  assert.equal(revokedRoleAuth.extra?.toolGrantPolicy, "scope_derived");
+  assert.ok(revokedTools.includes("listar_notas"));
+  assert.ok(!revokedTools.includes("recuperar_fallo_publicacion"));
 });
 
 test("solo administradores pueden autorizar la gestión global de reportes", () => {
