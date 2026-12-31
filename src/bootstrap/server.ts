@@ -281,19 +281,20 @@ const timer = setInterval(
             });
           }
         }
-        const story = accepted.find((item) => item.type === "story");
-        if (story && story.status !== "published") {
+        for (const story of accepted
+          .filter((item) => item.type === "story" && item.status !== "published")
+          .slice(0, 2)) {
           try {
             const published = await manager.publishDailyEditorialStory(story.id, dateKey);
             if (published.status === "published" && published.remoteIds.instagram)
               log("info", "ai_news_daily_reviewed_story_published", {
-                correlationId: `daily-news-story:${dateKey}`,
+                correlationId: story.idempotencyKey ?? `daily-news-story:${dateKey}`,
                 contentId: published.id,
                 mediaId: published.remoteIds.instagram,
               });
           } catch (error) {
             log("warn", "ai_news_daily_reviewed_story_publish_failed", {
-              correlationId: `daily-news-story:${dateKey}`,
+              correlationId: story.idempotencyKey ?? `daily-news-story:${dateKey}`,
               contentId: story.id,
               errorType: error instanceof Error ? error.name : "UnknownError",
             });
@@ -306,11 +307,17 @@ const timer = setInterval(
         isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9, 30) &&
         dailyNewsStoryCheckDate !== dateKey
       ) {
-        dailyNewsStoryCheckDate = dateKey;
         const template = await socialTemplates.findBySlug("noticia-musical-historia");
         if (!template || template.outputType !== "story" || template.status !== "published") {
           log("warn", "ai_news_story_template_unavailable", { correlationId: `daily-news-story:${dateKey}` });
         } else {
+          const teaser = await manager.prepareDailyFeedTeaserStory(template, dateKey);
+          if (teaser)
+            log("info", "ai_news_daily_feed_teaser_draft_created", {
+              correlationId: teaser.idempotencyKey ?? `daily-news-story:${dateKey}:teaser`,
+              contentId: teaser.id,
+              status: teaser.status,
+            });
           const result = await aiNews.runDailyStoryDraft(
             async (input) => {
               const story = await manager.prepareEditorialStoryDraft(template, input);
@@ -319,6 +326,8 @@ const timer = setInterval(
             `daily-news-story:${dateKey}`,
             new Date(),
             recentEditorialContent,
+            teaser ? 1 : 2,
+            teaser ? 1 : 0,
           );
           if (result.ran)
             log("info", "ai_news_daily_story_draft_created", {
@@ -326,6 +335,23 @@ const timer = setInterval(
               day: result.day,
               count: result.drafts.length,
               timeZone: "America/Argentina/Buenos_Aires",
+            });
+        }
+        dailyNewsStoryCheckDate = dateKey;
+      }
+      if (
+        aiNews &&
+        socialTemplates &&
+        (argentinaNow.getHours() > 9 || (argentinaNow.getHours() === 9 && argentinaNow.getMinutes() >= 30))
+      ) {
+        const template = await socialTemplates.findBySlug("noticia-musical-historia");
+        if (template?.outputType === "story" && template.status === "published") {
+          const teaser = await manager.prepareDailyFeedTeaserStory(template, dateKey);
+          if (teaser)
+            log("info", "ai_news_daily_feed_teaser_draft_created", {
+              correlationId: teaser.idempotencyKey ?? `daily-news-story:${dateKey}:teaser`,
+              contentId: teaser.id,
+              status: teaser.status,
             });
         }
       }

@@ -1652,8 +1652,8 @@ export const createRemoteMcpServer = (
     {
       title: "Listar cola de revisión editorial IA",
       description:
-        "Lista candidatos diarios de feed e historias con vista previa completa y revisión/versionado actual. La cola incluye candidatos pendientes y decisiones recientes para que el supervisor pueda detectar rechazo, obsolescencia o reintentos. Solo lectura; no avanza estados ni publica.",
-      inputSchema: { limit: z.number().int().min(1).max(100).default(50) },
+        "Lista candidatos diarios de feed e historias con vista previa completa y revisión/versionado actual. Filtrá por feed o story para consultar colas separadas; omitir type devuelve ambas. La cola incluye candidatos pendientes y decisiones recientes para que el supervisor detecte rechazo, obsolescencia o reintentos. Solo lectura; no avanza estados ni publica.",
+      inputSchema: { limit: z.number().int().min(1).max(100).default(50), type: z.enum(["feed", "story"]).optional() },
       outputSchema: z.object({
         candidates: z.array(z.unknown()),
         total: z.number().int().nonnegative(),
@@ -1662,9 +1662,9 @@ export const createRemoteMcpServer = (
       annotations: { readOnlyHint: true },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
     },
-    async ({ limit }, extra) => {
+    async ({ limit, type }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
-      const candidates = await manager.listDailyEditorialReviewQueue(limit);
+      const candidates = await manager.listDailyEditorialReviewQueue(limit, type);
       return textResult({ candidates, total: candidates.length, limit });
     },
   );
