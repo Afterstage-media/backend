@@ -3432,6 +3432,61 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "recuperar_fallo_publicacion",
+    {
+      title: "Recuperar fallo de publicación de Story",
+      description:
+        "Recupera únicamente la falla histórica exacta de una Story renderizada que llegó a Meta sin la única imagen pública. Exige la revisión esperada, una razón y clave idempotente; rechaza cualquier container/ID remoto o resultado incierto. Solo devuelve la nota a draft y reinicia intentos/error para que vuelva a revisión y programación normal. No aprueba, programa ni publica.",
+      inputSchema: {
+        id: z.string().uuid(),
+        expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+        reason: z.string().trim().min(10).max(500),
+        idempotencyKey: z
+          .string()
+          .trim()
+          .min(8)
+          .max(128)
+          .regex(/^[A-Za-z0-9._:-]+$/),
+      },
+      outputSchema: z.object({
+        id: z.string().uuid(),
+        status: z.literal("draft"),
+        attempts: z.literal(0),
+        lastError: z.null(),
+        recoveredAt: z.string().datetime(),
+        reason: z.string(),
+        recoveryCode: z.literal("legacy_rendered_story_media_filter"),
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ id, expectedRevision, reason, idempotencyKey }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const recoveryCode = "legacy_rendered_story_media_filter" as const;
+      const result = await runMcpIdempotentOperation(
+        press,
+        actor.userId,
+        "recuperar_fallo_publicacion",
+        idempotencyKey,
+        { id, expectedRevision, reason: reason.trim() },
+        async () => {
+          const note = await manager.recoverLegacyRenderedStoryPublicationFailure(id, expectedRevision);
+          return {
+            id: note.id,
+            status: "draft" as const,
+            attempts: 0 as const,
+            lastError: null,
+            recoveredAt: note.updatedAt,
+            reason: reason.trim(),
+            recoveryCode,
+          };
+        },
+      );
+      return textResult(result);
+    },
+  );
+
+  registerTool(
     "cambiar_estado_nota",
     {
       title: "Cambiar estado de nota",
