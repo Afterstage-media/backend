@@ -402,6 +402,97 @@ test("descarta títulos vacíos, redirecciones inaccesibles y páginas bloqueada
   assert.equal(store.items.length, 0);
 });
 
+test("el feed diario convierte un RSS de titular vacío en candidato verificable sin publicar", async (context) => {
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const store = Object.assign(new MemoryNewsStore(), {
+    beginWeeklyRun: async () => ({ claimed: true, existing: [] }),
+    saveWeeklyRunProgress: async () => {},
+    completeWeeklyRun: async (_key: string, _notes: unknown[], outcome?: { outcome: string }) => {
+      assert.equal(outcome?.outcome, "draft_created");
+    },
+    failWeeklyRun: async () => assert.fail("la corrida sintética debe completar normalmente"),
+    weeklyRunHistory: async () => [],
+  });
+  const publishedAt = new Date().toUTCString();
+  context.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
+      return new Response(
+        "<rss><channel><item><title>Los Piojos anuncian Ritual Infinito</title><link>https://news.google.com/rss/articles/daily?oc=5</link><pubDate>" +
+          publishedAt +
+          "</pubDate><source>News RSS</source><description></description></item></channel></rss>",
+        { status: 200 },
+      );
+    if (url === "https://news.google.com/rss/articles/daily")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/cmtv/ritual" } });
+    if (url === "https://93.184.215.14/cmtv/ritual")
+      return verifiedPublisherPage(
+        "Los Piojos anuncian Ritual Infinito",
+        "CMTV",
+        url,
+        "CMTV informó que Ritual Infinito sale el 31 de diciembre a las 12:57, con 21 canciones y registros en vivo de distintas etapas del grupo.",
+      );
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: '{"stories":[{"itemIndexes":[0],"relevanceScore":95,"reason":"Lanzamiento confirmado con fecha y cantidad de temas."}]}',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  });
+  const manager = new AiNewsManager(store) as any;
+  manager.createPackageFromItems = async () => ({
+    articleTitle: "Los Piojos lanzan Ritual Infinito",
+    articleSummary: "El disco reúne 21 canciones en vivo.",
+    articleBody:
+      "CMTV informa que Ritual Infinito se publica el 31 de diciembre a las 12:57 y reúne 21 canciones en vivo.",
+    instagramPost: "Ritual Infinito llega el 31 de diciembre.",
+    hashtags: ["LosPiojos"],
+    carouselSlides: [
+      { title: "La fecha", body: "El álbum llega el 31 de diciembre a las 12:57." },
+      { title: "El contenido", body: "La edición reúne 21 canciones con registros en vivo." },
+    ],
+    publicationStandardsRevision: 1,
+  });
+  manager.discoverPressVisual = async () => ({
+    photo: {
+      buffer: Buffer.from("synthetic fixture"),
+      sourcePageUrl: "https://press.example/ritual",
+      imageUrl: "https://images.example/ritual.jpg",
+      altText: "Afiche sintético de prueba para Los Piojos",
+      credit: "Fixture sintético",
+      photoRights: { sourceUrl: "https://images.example/ritual.jpg", evidenceUrl: "https://press.example/ritual" },
+    },
+  });
+  let created = 0;
+  const result = await manager.runWeeklyDrafts(
+    async (input: { source: string; sourceLabel: string }) => {
+      created += 1;
+      assert.equal(input.sourceLabel, "CMTV");
+      assert.match(input.source, /https:\/\/93\.184\.215\.14\/cmtv\/ritual/);
+      return { id: "synthetic-draft", title: "Los Piojos lanzan Ritual Infinito" };
+    },
+    "fixture",
+    new Date("2026-12-31T15:00:00.000Z"),
+  );
+  assert.equal(result.drafts.length, 1);
+  assert.equal(result.outcome, "draft_created");
+  assert.equal(created, 1);
+});
+
 test("fuentes RSS y Google News caídas devuelven vacío controlado sin activar fallback editorial", async (context) => {
   const store = new MemoryNewsStore();
   const source = await new AiNewsManager(store).saveSource({
