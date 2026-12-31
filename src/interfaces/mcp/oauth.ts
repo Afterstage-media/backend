@@ -19,7 +19,9 @@ import type { McpEventDelivery, McpEventSubscription, McpEventSubscriptionStore 
 import { encryptSecret, decryptSecret } from "../../infrastructure/security/secret-box.js";
 import { userForWorkspace, workspaceId, type Actor, type UserDirectory } from "../http/security.js";
 
-import { availableTools, canUseScope, legacyGrantedTools, mcpScopes, type McpScope } from "./policy.js";
+import { availableTools, canUseScope, canUseTool, legacyGrantedTools, mcpScopes, type McpScope } from "./policy.js";
+
+export type McpToolGrantPolicy = "scope_derived" | "explicit";
 export { mcpScopes, mcpScopeRoles, type McpScope } from "./policy.js";
 
 type PendingAuthorization = {
@@ -37,6 +39,7 @@ type PendingAuthorization = {
 
 type AuthorizationCode = PendingAuthorization & {
   grantedTools?: string[];
+  toolGrantPolicy?: McpToolGrantPolicy;
   workspace?: string;
   userId: string;
   codeHash: string;
@@ -49,6 +52,7 @@ type AccessToken = {
   userId: string;
   scopes: string[];
   grantedTools?: string[];
+  toolGrantPolicy?: McpToolGrantPolicy;
   workspace?: string;
   resource?: string;
   issuedAt?: number;
@@ -721,6 +725,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       expiresAt: approved.expiresAt,
       userId: user.id,
       grantedTools: availableTools(user, approved.scopes),
+      toolGrantPolicy: "scope_derived",
       workspace: workspaceId(),
     });
     const redirect = new URL(approved.redirectUri);
@@ -775,6 +780,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       consumed.resource,
       undefined,
       consumed.grantedTools ?? [],
+      consumed.toolGrantPolicy ?? (consumed.grantedTools === undefined ? "scope_derived" : "explicit"),
     );
   }
 
@@ -804,13 +810,22 @@ export class McpOAuthProvider implements OAuthServerProvider {
       return !canUseScope(user, scope);
     });
     if (deniedScope) throw new InvalidGrantError(`El usuario ya no tiene permiso para el scope ${deniedScope}`);
+    const toolGrantPolicy =
+      stored.toolGrantPolicy ?? (stored.grantedTools === undefined ? "scope_derived" : "explicit");
+    const grantedTools =
+      toolGrantPolicy === "scope_derived"
+        ? availableTools(user, granted)
+        : (stored.grantedTools ?? legacyGrantedTools(user, stored.scopes)).filter((name) =>
+            canUseTool(user, granted, name, stored.grantedTools ?? legacyGrantedTools(user, stored.scopes)),
+          );
     return this.issueTokens(
       client.client_id,
       user.id,
       granted,
       stored.resource,
       stored.grantId,
-      stored.grantedTools ?? legacyGrantedTools(user, stored.scopes),
+      grantedTools,
+      toolGrantPolicy,
     );
   }
 
@@ -824,6 +839,14 @@ export class McpOAuthProvider implements OAuthServerProvider {
       throw new InvalidTokenError("El access token no es válido");
     const user = userForWorkspace(await this.options.users.findActiveUser(stored.userId));
     if (!user || user.active === false) throw new InvalidTokenError("El usuario ya no está activo");
+    const toolGrantPolicy =
+      stored.toolGrantPolicy ?? (stored.grantedTools === undefined ? "scope_derived" : "explicit");
+    const grantedTools =
+      toolGrantPolicy === "scope_derived"
+        ? availableTools(user, stored.scopes)
+        : (stored.grantedTools ?? legacyGrantedTools(user, stored.scopes)).filter((name) =>
+            canUseTool(user, stored.scopes, name, stored.grantedTools ?? legacyGrantedTools(user, stored.scopes)),
+          );
     return {
       token,
       clientId: stored.clientId,
@@ -834,7 +857,8 @@ export class McpOAuthProvider implements OAuthServerProvider {
         userId: user.id,
         roles: user.roles,
         permissions: user.permissions,
-        grantedTools: stored.grantedTools ?? legacyGrantedTools(user, stored.scopes),
+        grantedTools,
+        toolGrantPolicy,
       },
     };
   }
@@ -850,6 +874,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     resource?: string,
     grantId: string = randomUUID(),
     grantedTools: string[] = [],
+    toolGrantPolicy: McpToolGrantPolicy = "explicit",
   ): Promise<OAuthTokens> {
     const expiresIn = 3600;
     const issuedAt = now();
@@ -859,6 +884,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       userId,
       scopes,
       grantedTools,
+      toolGrantPolicy,
       workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,
@@ -870,6 +896,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       userId,
       scopes,
       grantedTools,
+      toolGrantPolicy,
       workspace: workspaceId(),
       ...(resource ? { resource } : {}),
       issuedAt,

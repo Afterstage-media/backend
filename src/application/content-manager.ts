@@ -85,6 +85,7 @@ export class EditorialReviewError extends Error {
 }
 
 const instagramScheduleNoticeMs = 60 * 60 * 1000;
+const legacyRenderedStoryMediaError = "Instagram requiere al menos una imagen con URL pública";
 
 /** Read-only normal-flow photo-rights preflight; does not authorize publishing. */
 export function instagramPhotoRightsReadiness(item: ContentItem) {
@@ -1921,6 +1922,42 @@ export class ContentManager {
     if (item.status === "review") item = await this.update(id, { status: "approved" });
     if (item.status !== "approved") return item;
     return this.publish(id);
+  }
+
+  /** Reset only the known preflight failure caused by the legacy rendered-story asset filter. */
+  async recoverLegacyRenderedStoryPublicationFailure(id: string, expectedRevision: string): Promise<ContentItem> {
+    const current = await this.required(id);
+    const currentRevision = publicationRevisionFor(current);
+    const safeStory =
+      current.status === "failed" &&
+      current.type === "story" &&
+      current.channels.length === 1 &&
+      current.channels[0] === "instagram" &&
+      Boolean(current.socialTemplateId && current.socialRenderedAt) &&
+      current.assets.length === 1 &&
+      isHttpsUrl(current.assets[0]?.url) &&
+      current.lastError === legacyRenderedStoryMediaError &&
+      !current.containerId &&
+      !current.publishedMediaId &&
+      !current.remoteIds.instagram &&
+      current.instagramPublicationState !== "attempting" &&
+      current.instagramPublicationState !== "uncertain" &&
+      current.instagramPublicationState !== "published";
+    if (!safeStory) throw new Error("La falla no coincide con la recuperación segura de Story renderizada");
+    if (!currentRevision || currentRevision !== expectedRevision) throw new EditorialReviewError("stale_revision");
+
+    const recovered = await this.store.updateIfStatus(id, "failed", {
+      status: "draft",
+      scheduledAt: null,
+      lastError: null,
+      attempts: 0,
+      nextAttemptAt: null,
+      containerId: null,
+      publishedMediaId: null,
+      instagramPublicationState: null,
+    });
+    if (!recovered) throw new Error("La nota cambió mientras se recuperaba; consultá su estado antes de reintentar");
+    return recovered;
   }
 
   async dailyEditorialReviewCandidates(day: string) {

@@ -1584,6 +1584,115 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
   assert.equal(publications, 1);
 });
 
+test("recupera solo el error histórico sin resultado remoto, reinicia reintentos y vuelve a draft sin aprobar", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-legacy-story-recovery-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const story = await manager.create({
+    title: "Story de recuperación fixture",
+    type: "story",
+    channels: ["instagram"],
+    instagramCopy: "Anuncio de fixture comprobable.",
+    socialTemplateId: "historia-en-vivo:v1",
+    socialRenderedAt: "2026-12-31T13:43:27.350Z",
+    idempotencyKey: "daily-news-story:2026-12-31",
+    assets: [
+      {
+        id: "rendered-story-fixture",
+        url: "https://afterstage.test/media/story.png",
+        localPath: "story.png",
+        mediaType: "image",
+        altText: "Imagen de fixture.",
+        credit: "Fixture",
+      },
+    ],
+  });
+  await manager.store.update(story.id, {
+    status: "failed",
+    attempts: 5,
+    lastError: "Instagram requiere al menos una imagen con URL pública",
+    scheduledAt: null,
+    nextAttemptAt: null,
+  });
+  const revision = publicationRevisionFor(story);
+  assert.ok(revision);
+
+  const recovered = await manager.recoverLegacyRenderedStoryPublicationFailure(story.id, revision);
+  assert.equal(recovered.status, "draft");
+  assert.equal(recovered.attempts, 0);
+  assert.equal(recovered.lastError, null);
+  assert.equal(recovered.nextAttemptAt, null);
+  assert.equal(recovered.containerId, null);
+  assert.deepEqual(recovered.remoteIds, {});
+  await manager.update(story.id, { status: "review" });
+  await assert.rejects(() => manager.update(story.id, { status: "approved" }), /cambió desde la revisión/i);
+  await assert.rejects(
+    () => manager.recoverLegacyRenderedStoryPublicationFailure(story.id, revision),
+    /no coincide con la recuperación segura/i,
+  );
+});
+
+test("no recupera otra falla, revisión obsoleta ni un intento con container o ID remoto", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-unsafe-story-recovery-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directory));
+  const createFailed = async (idempotencyKey: string, patch: Record<string, unknown> = {}) => {
+    const topic = idempotencyKey.endsWith("30")
+      ? { title: "Duki confirma un show distinto en Córdoba", copy: "Duki toca en Córdoba el 3 de abril." }
+      : idempotencyKey.endsWith("29")
+        ? { title: "Festival Aurora publica su grilla completa", copy: "Aurora anuncia su programación anual." }
+        : { title: "Marilina Bertoldi presenta un álbum nuevo", copy: "La artista estrena canciones inéditas." };
+    const story = await manager.create({
+      title: topic.title,
+      type: "story",
+      channels: ["instagram"],
+      instagramCopy: topic.copy,
+      socialTemplateId: "historia-en-vivo:v1",
+      socialRenderedAt: "2026-12-31T13:43:27.350Z",
+      idempotencyKey,
+      assets: [
+        {
+          id: `asset-${idempotencyKey}`,
+          url: "https://afterstage.test/media/story.png",
+          localPath: "story.png",
+          mediaType: "image",
+          altText: "Imagen de fixture.",
+          credit: "Fixture",
+        },
+      ],
+    });
+    await manager.store.update(story.id, {
+      status: "failed",
+      attempts: 5,
+      lastError: "Instagram requiere al menos una imagen con URL pública",
+      scheduledAt: null,
+      nextAttemptAt: null,
+      ...patch,
+    });
+    return story;
+  };
+  const otherFailure = await createFailed("daily-news-story:2026-12-30", { lastError: "Token inválido" });
+  const otherRevision = publicationRevisionFor(otherFailure)!;
+  await assert.rejects(
+    () => manager.recoverLegacyRenderedStoryPublicationFailure(otherFailure.id, otherRevision),
+    /no coincide con la recuperación segura/i,
+  );
+  const remoteOutcome = await createFailed("daily-news-story:2026-12-29", {
+    containerId: "fixture-container",
+    remoteIds: { instagram: "fixture-media" },
+  });
+  const remoteRevision = publicationRevisionFor(remoteOutcome)!;
+  await assert.rejects(
+    () => manager.recoverLegacyRenderedStoryPublicationFailure(remoteOutcome.id, remoteRevision),
+    /no coincide con la recuperación segura/i,
+  );
+  const stale = await createFailed("daily-news-story:2026-12-28");
+  await assert.rejects(
+    () => manager.recoverLegacyRenderedStoryPublicationFailure(stale.id, "f".repeat(64)),
+    /cambió desde la revisión/i,
+  );
+});
+
 test("la cola de historias admite el segundo slot diario y lo publica una sola vez tras aceptar su revisión", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-ai-story-slot-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

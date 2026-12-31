@@ -101,7 +101,9 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
   assert.deepEqual(authInfo.extra?.roles, ["editor"]);
   assert.deepEqual(authInfo.extra?.permissions, []);
   assert.ok(Array.isArray(authInfo.extra?.grantedTools));
+  assert.equal(authInfo.extra?.toolGrantPolicy, "scope_derived");
   assert.ok(authInfo.extra.grantedTools.includes("crear_nota"));
+  assert.ok(authInfo.extra.grantedTools.includes("recuperar_fallo_publicacion"));
   assert.ok(!authInfo.extra.grantedTools.includes("publicar_nota_instagram"));
   assert.deepEqual(authInfo.scopes, ["notes:read", "notes:write"]);
   const grants = await store.listAccessGrants(user.id);
@@ -139,6 +141,77 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
     ?.replaceAll("&amp;", "&");
   assert.equal(new URL(webCallbackUrl!).origin, "https://chatgpt.com");
   assert.equal(new URL(webCallbackUrl!).searchParams.get("iss"), "https://afterstage.ar/");
+});
+
+test("refresca tools derivadas de scopes actuales y preserva grants explícitos limitados y RBAC revocado", async () => {
+  const user: ActiveUser = { id: "scope-editor", roles: ["editor"], permissions: [], active: true };
+  const users: UserDirectory = { findActiveUser: async (id) => (id === user.id ? user : undefined) };
+  const resourceUrl = new URL("https://afterstage.test/mcp");
+  const store = new MemoryMcpOAuthStore();
+  const provider = new McpOAuthProvider({
+    store,
+    users,
+    resourceUrl,
+    issuerUrl: new URL("https://afterstage.test/"),
+  });
+  const client = {
+    client_id: "scope-derived-client",
+    redirect_uris: ["http://127.0.0.1/callback"],
+    token_endpoint_auth_method: "none",
+  };
+  await provider.clientsStore.registerClient(client);
+  const createRefresh = (patch: Record<string, unknown> = {}) =>
+    store.createRefreshToken({
+      clientId: client.client_id,
+      userId: user.id,
+      scopes: ["notes:read", "notes:write"],
+      workspace: "afterstage",
+      resource: resourceUrl.href,
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      ...patch,
+    } as never);
+
+  // Pre-tool-list grants had scopes but no per-tool restriction. A new tool
+  // within those scopes becomes visible after refresh/recataloging.
+  const oldBroadRefresh = await createRefresh();
+  const broadTokens = await provider.exchangeRefreshToken(client, oldBroadRefresh, undefined, resourceUrl);
+  let broadAuth = await provider.verifyAccessToken(broadTokens.access_token);
+  assert.equal(broadAuth.extra?.toolGrantPolicy, "scope_derived");
+  assert.ok((broadAuth.extra?.grantedTools as string[]).includes("recuperar_fallo_publicacion"));
+  assert.ok((broadAuth.extra?.grantedTools as string[]).includes("listar_cola_revision_ia"));
+  assert.ok(!(broadAuth.extra?.grantedTools as string[]).includes("publicar_nota_instagram"));
+  const narrowedTokens = await provider.exchangeRefreshToken(
+    client,
+    broadTokens.refresh_token!,
+    ["notes:read"],
+    resourceUrl,
+  );
+  const narrowedAuth = await provider.verifyAccessToken(narrowedTokens.access_token);
+  assert.equal(narrowedTokens.scope, "notes:read");
+  assert.ok(!(narrowedAuth.extra?.grantedTools as string[]).includes("recuperar_fallo_publicacion"));
+  await assert.rejects(
+    () =>
+      provider.exchangeRefreshToken(client, narrowedTokens.refresh_token!, ["notes:read", "notes:write"], resourceUrl),
+    /No se puede ampliar el scope/i,
+  );
+
+  // A stored per-tool list without a scope-derived marker is treated as
+  // explicit; refreshing must not widen it to other tools in the same scope.
+  const explicitRefresh = await createRefresh({ grantedTools: ["listar_notas"] });
+  const explicitTokens = await provider.exchangeRefreshToken(client, explicitRefresh, undefined, resourceUrl);
+  const explicitAuth = await provider.verifyAccessToken(explicitTokens.access_token);
+  assert.equal(explicitAuth.extra?.toolGrantPolicy, "explicit");
+  assert.deepEqual(explicitAuth.extra?.grantedTools, ["listar_notas"]);
+
+  // Current RBAC is re-evaluated against an otherwise valid, unexpired token.
+  user.roles = ["auditor"];
+  broadAuth = await provider.verifyAccessToken(broadTokens.access_token);
+  const currentTools = broadAuth.extra?.grantedTools as string[];
+  assert.ok(currentTools.includes("listar_cola_revision_ia"));
+  assert.ok(!currentTools.includes("recuperar_fallo_publicacion"));
+  assert.ok(!currentTools.includes("actualizar_estandares_publicaciones"));
+  assert.deepEqual(explicitAuth.extra?.grantedTools, ["listar_notas"]);
 });
 
 test("solo administradores pueden autorizar la gestión global de reportes", () => {

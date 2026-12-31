@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AiNewsManager } from "../../application/ai-news-manager.js";
 import type { ScrapedItem } from "../../domain/ai-news/types.js";
+import { publicationRevisionFor } from "../../domain/content/publication-events.js";
 import { ContentManager, instagramPhotoRightsReadiness } from "../../application/content-manager.js";
 import { DirectoryManager } from "../../application/directory-manager.js";
 import { PressManager } from "../../application/press-manager.js";
@@ -241,6 +242,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "actualizar_nota",
         "agregar_imagenes_nota",
         "cambiar_estado_nota",
+        "recuperar_fallo_publicacion",
         "crear_contacto",
         "crear_nota",
         "publicar_nota_instagram",
@@ -1128,6 +1130,88 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
   }
 });
 
+test("MCP recupera idempotentemente solo la falla conocida y vuelve a draft sin publicar ni ampliar rol", async (context) => {
+  const previousJwtSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = "mcp-story-recovery-fixture-secret";
+  context.after(() => {
+    if (previousJwtSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousJwtSecret;
+  });
+  const directoryPath = await mkdtemp(path.join(os.tmpdir(), "afterstage-mcp-story-recovery-"));
+  context.after(() => rm(directoryPath, { recursive: true, force: true }));
+  const manager = new ContentManager(new ContentStore(directoryPath));
+  const press = new PressManager(new PressStore(directoryPath));
+  const story = await manager.create({
+    title: "Story recuperación MCP fixture",
+    type: "story",
+    channels: ["instagram"],
+    instagramCopy: "Anuncio de fixture comprobable.",
+    socialTemplateId: "historia-en-vivo:v1",
+    socialRenderedAt: "2026-12-31T13:43:27.350Z",
+    idempotencyKey: "daily-news-story:2026-12-31",
+    assets: [
+      {
+        id: "rendered-story-mcp-fixture",
+        url: "https://afterstage.test/media/story.png",
+        localPath: "story.png",
+        mediaType: "image",
+        altText: "Imagen de fixture.",
+        credit: "Fixture",
+      },
+    ],
+  });
+  await manager.store.update(story.id, {
+    status: "failed",
+    attempts: 5,
+    lastError: "Instagram requiere al menos una imagen con URL pública",
+    scheduledAt: null,
+    nextAttemptAt: null,
+  });
+  const expectedRevision = publicationRevisionFor(story)!;
+  const server = createRemoteMcpServer(manager, press, new DirectoryManager(), ["editor"]);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let currentAuth = authInfo(["editor"]);
+  const send = clientTransport.send.bind(clientTransport);
+  clientTransport.send = (message, options) => send(message, { ...options, authInfo: currentAuth });
+  await server.connect(serverTransport);
+  const client = new Client({ name: "story-recovery-contract-client", version: "1.0.0" });
+  await client.connect(clientTransport);
+
+  try {
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    assert.ok(names.includes("recuperar_fallo_publicacion"));
+    const args = {
+      id: story.id,
+      expectedRevision,
+      reason: "Fix de publicación desplegado; el medio remoto no se llegó a crear.",
+      idempotencyKey: "story-recovery-fixture-1",
+    };
+    const recovered = await client.callTool({ name: "recuperar_fallo_publicacion", arguments: args });
+    const replay = await client.callTool({ name: "recuperar_fallo_publicacion", arguments: args });
+    assert.equal(recovered.isError, undefined);
+    assert.deepEqual(replay.structuredContent, recovered.structuredContent);
+    assert.deepEqual(recovered.structuredContent, {
+      id: story.id,
+      status: "draft",
+      attempts: 0,
+      lastError: null,
+      recoveredAt: (recovered.structuredContent as { recoveredAt: string }).recoveredAt,
+      reason: args.reason,
+      recoveryCode: "legacy_rendered_story_media_filter",
+    });
+    assert.equal((await manager.required(story.id)).status, "draft");
+    assert.equal((await manager.required(story.id)).attempts, 0);
+
+    currentAuth = authInfo(["press"]);
+    const revokedRole = await client.callTool({ name: "recuperar_fallo_publicacion", arguments: args });
+    assert.equal(revokedRole.isError, true);
+    assert.equal((await manager.required(story.id)).status, "draft");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("filtra las tools expuestas según los roles del usuario", async () => {
   const server = createRemoteMcpServer(new ContentManager(), new PressManager(), new DirectoryManager(), ["editor"]);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -1160,6 +1244,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "buscar_directorio",
         "buscar_fotos_instagram",
         "cambiar_estado_nota",
+        "recuperar_fallo_publicacion",
         "consultar_borradores",
         "listar_cola_revision_ia",
         "corregir_lamina_instagram",
