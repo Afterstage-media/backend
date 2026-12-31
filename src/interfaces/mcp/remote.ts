@@ -223,13 +223,7 @@ const socialEditorialGuidanceSchema = z.object({
   avoid: z.array(z.string()),
 });
 const socialTemplatesOutputSchema = z.object({
-  editorialStandards: z.object({
-    purpose: z.string(),
-    accuracy: z.array(z.string()),
-    writing: z.array(z.string()),
-    images: z.array(z.string()),
-    finalCheck: z.array(z.string()),
-  }),
+  editorialStandards: socialEditorialStandardsSchema,
   templates: z.array(
     z.object({
       id: z.string(),

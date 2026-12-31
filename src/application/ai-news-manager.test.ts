@@ -349,6 +349,12 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
         accuracy: ["Prueba de precisión"],
         writing: ["Prueba de redacción"],
         images: ["Prueba visual"],
+        visualPolicy: {
+          relevance: "Fixture: relacionar artista y tema sin exigir fuente oficial.",
+          quality: "Fixture: leer bien en pantalla de teléfono.",
+          truth: "Fixture: no afirmar fecha, lugar ni identidad no verificados.",
+          provenance: "Fixture: atribuir fuente disponible y no inventar permiso o derechos.",
+        },
         finalCheck: ["Prueba final"],
       },
       revision: 7,
@@ -376,6 +382,14 @@ test("crea un paquete de nota y copy con tono editorial y contexto de las fuente
   assert.match(systemPrompt, /ESTÁNDAR SINTÉTICO: describí este dato como prueba editorial/);
   assert.match(systemPrompt, /Revisión efectiva de estándares: 7/);
   assert.match(systemPrompt, /Prueba de precisión/);
+  assert.match(systemPrompt, /Relevancia: Fixture: relacionar artista y tema sin exigir fuente oficial/);
+  assert.match(systemPrompt, /Calidad y legibilidad: Fixture: leer bien en pantalla de teléfono/);
+  assert.match(systemPrompt, /Contexto y veracidad: Fixture: no afirmar fecha, lugar ni identidad no verificados/);
+  assert.match(
+    systemPrompt,
+    /Procedencia y atribución: Fixture: atribuir fuente disponible y no inventar permiso o derechos/,
+  );
+  assert.match(systemPrompt, /Una fuente no oficial no descalifica por sí sola/);
   assert.equal(result.publicationStandardsRevision, 7);
   assert.match(userPrompt, /No inventes URL/);
   assert.equal(result.imageRecommendation.kind, "brand_graphic");
