@@ -787,6 +787,20 @@ export const createRemoteMcpServer = (
       },
     );
     registerTool(
+      "guardar_candidato_evergreen",
+      {
+        title: "Guardar candidato editorial evergreen",
+        description:
+          "Agrega al banco un tema no dependiente de fecha después de aportar fuentes fiables, hechos verificados, fecha de revalidación y revisión de procedencia/crédito/correspondencia visual. No crea borradores ni publica.",
+        inputSchema: { candidate: z.unknown() },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      },
+      async ({ candidate }, extra) => {
+        authFromExtra(extra, "notes:write", writeNotesRoles);
+        return textResult(await radar.addEvergreen(candidate));
+      },
+    );
+    registerTool(
       "listar_radar_editorial",
       {
         title: "Listar candidatos del radar editorial",

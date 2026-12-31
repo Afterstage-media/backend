@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import {
   editorialCandidateSchema,
   editorialCatalog,
+  rankEditorialCandidates,
   type EditorialCandidate,
   type EditorialCatalogRepository,
 } from "../domain/content/editorial-catalog.js";
@@ -105,5 +106,16 @@ export class EditorialRadar {
       },
     }));
     return { catalogVersion: editorialCatalog.version, candidates };
+  }
+  async addEvergreen(input: unknown, now = new Date()) {
+    const candidate = editorialCandidateSchema.parse(input);
+    if (!candidate.evergreen) throw new Error("El candidato debe marcarse como evergreen");
+    const ranked = rankEditorialCandidates([candidate], now)[0];
+    if (!ranked?.eligible)
+      throw new Error(
+        `El candidato requiere revalidación o evidencia completa: ${ranked?.reasons.join("; ") ?? "inválido"}`,
+      );
+    await this.store.saveCandidates([candidate]);
+    return { candidate: ranked, saved: true, published: false };
   }
 }
