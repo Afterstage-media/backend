@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { EditorialMetadata } from "./types.js";
 
 /** Configurable editorial taxonomy. It complements, and does not replace, social templates or visual styles. */
 export const editorialPillars = [
@@ -111,6 +112,24 @@ export const editorialCandidateSchema = z.object({
   published: z.boolean().default(false),
 });
 export type EditorialCandidate = z.infer<typeof editorialCandidateSchema>;
+
+export function editorialCandidatePieceContract(candidate: EditorialCandidate) {
+  const type: "article" | "post" | "carousel" | "story" =
+    candidate.format === "post"
+      ? "post"
+      : candidate.format === "carrusel"
+        ? "carousel"
+        : candidate.format === "historias"
+          ? "story"
+          : "article";
+  const editorialMetadata: EditorialMetadata = {
+    candidateId: candidate.id,
+    pillar: candidate.pillarId,
+    topic: candidate.title.slice(0, 160),
+    ...(candidate.region.trim() ? { city: candidate.region.trim().slice(0, 120) } : {}),
+  };
+  return { type, editorialMetadata };
+}
 
 export const editorialFeedSchema = z.object({
   id: z.string().trim().min(1).max(120),

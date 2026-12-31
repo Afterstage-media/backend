@@ -424,7 +424,10 @@ export class ContentManager {
 
   async prepareEditorialGraphic(
     template: SocialTemplate,
-    copy: Pick<ContentInput, "title" | "slug" | "summary" | "instagramCopy" | "source" | "notes" | "tags"> & {
+    copy: Pick<
+      ContentInput,
+      "title" | "slug" | "summary" | "instagramCopy" | "source" | "notes" | "tags" | "editorialMetadata"
+    > & {
       idempotencyKey: string;
     },
     slides: readonly { eyebrow: string; title: string; body: string }[],
@@ -448,6 +451,7 @@ export class ContentManager {
         existing.summary === copy.summary &&
         existing.instagramCopy === copy.instagramCopy &&
         existing.source === copy.source &&
+        JSON.stringify(existing.editorialMetadata ?? {}) === JSON.stringify(copy.editorialMetadata ?? {}) &&
         existing.socialTemplateId === template.id &&
         JSON.stringify(existing.socialTemplateData ?? {}) === JSON.stringify(renderData);
       if (!payloadMatches) throw new ContentIdempotentOperationError("conflict");
@@ -465,6 +469,7 @@ export class ContentManager {
           status: "draft",
           author: "Afterstage",
           socialTemplateId: template.id,
+          editorialMetadata: copy.editorialMetadata,
           socialTemplateVersion: template.templateVersion,
           socialTemplateData: renderData,
         }),
@@ -867,6 +872,7 @@ export class ContentManager {
           templateId: template.id,
           title: parsed.title,
           instagramCopy: parsed.instagramCopy,
+          editorialMetadata: parsed.editorialMetadata,
           slides: parsed.slides.map((slide) => ({
             image: createHash("sha256").update(slide.image.base64).digest("hex"),
             text: slide.text,
@@ -895,6 +901,7 @@ export class ContentManager {
         source: parsed.source,
         author: parsed.author,
         photographer: parsed.photographer,
+        editorialMetadata: parsed.editorialMetadata,
         socialTemplateId: template.id,
         socialTemplateVersion: template.templateVersion,
         socialRenderedAt: null,
@@ -953,6 +960,7 @@ export class ContentManager {
           templateId: template.id,
           title: parsed.title,
           instagramCopy: parsed.instagramCopy,
+          editorialMetadata: parsed.editorialMetadata,
           slides: parsed.slides.map((slide) => ({
             image: createHash("sha256").update(slide.image.base64).digest("hex"),
             text: slide.text,
@@ -983,6 +991,7 @@ export class ContentManager {
         source: parsed.source,
         author: parsed.author,
         photographer: parsed.photographer,
+        editorialMetadata: parsed.editorialMetadata,
         socialTemplateId: template.id,
         socialTemplateVersion: template.templateVersion,
         socialRenderedAt: null,

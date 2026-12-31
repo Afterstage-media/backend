@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editorialCatalog, rankEditorialCandidates } from "./editorial-catalog.js";
+import { editorialCandidatePieceContract, editorialCatalog, rankEditorialCandidates } from "./editorial-catalog.js";
 
 const candidate = (overrides: Record<string, unknown> = {}) => ({
   id: "fixture-1",
@@ -39,6 +39,32 @@ test("catalog spans varied pillars and keeps formats independent from visual sty
   assert.ok(editorialCatalog.formats.includes("agenda-regional"));
   assert.equal(editorialCatalog.selection.balanceIsSoft, true);
   assert.equal(editorialCatalog.selection.neverPublishSynthetic, true);
+});
+
+test("maps radar candidates to the analytics metadata contract used by pieces", () => {
+  const piece = editorialCandidatePieceContract({
+    id: "radar-42",
+    title: "Artista regional presenta un disco",
+    pillarId: "descubrimientos",
+    format: "carrusel",
+    summary: "",
+    region: "Rosario",
+    genre: "indie",
+    scale: "regional",
+    evergreen: false,
+    sources: [{ name: "Fuente", url: "https://source.example/story", kind: "secundaria", reliable: true }],
+    verifiedFacts: ["Dato contrastado"],
+    visual: { kind: "sin-visual", intactArtwork: false },
+    draft: true,
+    published: false,
+  });
+  assert.equal(piece.type, "carousel");
+  assert.deepEqual(piece.editorialMetadata, {
+    candidateId: "radar-42",
+    pillar: "descubrimientos",
+    topic: "Artista regional presenta un disco",
+    city: "Rosario",
+  });
 });
 
 test("ranking accepts verified regional discovery and rejects stale events and unverifiable claims", () => {

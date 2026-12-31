@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import {
   editorialCandidateSchema,
   editorialCatalog,
+  editorialCandidatePieceContract,
   rankEditorialCandidates,
   type EditorialCandidate,
   type EditorialCatalogRepository,
@@ -90,6 +91,7 @@ export class EditorialRadar {
   async list(limit = 100) {
     const candidates = (await this.store.listCandidates(limit)).map((candidate) => ({
       ...candidate,
+      pieceContract: editorialCandidatePieceContract(candidate),
       review: {
         sourceEvidence: candidate.sources,
         verifiedFacts: candidate.verifiedFacts,
