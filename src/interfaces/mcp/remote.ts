@@ -114,8 +114,14 @@ import { McpOAuthProvider, mcpScopes, type McpScope, type McpOAuthStore } from "
 import {
   actorFromRequest,
   authenticateUser,
+  createDistributedLoginRateLimit,
+  isLoginCaptchaRequired,
   issueAccessToken,
+  loginCaptchaSiteKey,
+  LoginCaptchaUnavailable,
+  requireSecureTransport,
   setAuthCookie,
+  verifyAdaptiveLoginCaptcha,
   type UserDirectory,
 } from "../http/security.js";
 import { log } from "../http/logger.js";
@@ -468,8 +474,8 @@ const oauthReturnPath = (value: unknown, publicUrl: URL): string | undefined => 
   }
 };
 
-const renderOAuthLogin = (returnTo: string, errorMessage?: string): string =>
-  `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ingresar a Afterstage</title><style>body{font:16px system-ui;background:#f4f0e8;color:#171717;margin:0;padding:32px}.card{background:#fff;border:2px solid #171717;max-width:560px;margin:8vh auto;padding:32px;box-shadow:8px 8px #c7f36a}h1{font-size:42px;letter-spacing:-.06em;margin-top:0}label{display:block;font-weight:700;margin:18px 0 6px}input{box-sizing:border-box;border:1px solid #171717;font:inherit;padding:12px;width:100%}button{background:#171717;color:#fff;border:0;font:inherit;font-weight:700;margin-top:24px;padding:13px 18px;width:100%}small{color:#57534e}.error{color:#a11f1f;font-weight:700}</style><main class="card"><h1>Ingresar a Afterstage</h1><p>Iniciá sesión para continuar con la conexión segura.</p>${errorMessage ? `<p class="error">${escapeHtml(errorMessage)}</p>` : ""}<form method="post" action="/oauth/login"><input type="hidden" name="return_to" value="${escapeHtml(returnTo)}"><label for="identifier">Usuario o email</label><input id="identifier" name="identifier" autocomplete="username" required><label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">Ingresar y continuar</button></form><small>La contraseña se envía únicamente a Afterstage mediante HTTPS y no se comparte con el MCP.</small></main></html>`;
+const renderOAuthLogin = (returnTo: string, errorMessage?: string, captchaSiteKey?: string): string =>
+  `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ingresar a Afterstage</title><style>body{font:16px system-ui;background:#f4f0e8;color:#171717;margin:0;padding:32px}.card{background:#fff;border:2px solid #171717;max-width:560px;margin:8vh auto;padding:32px;box-shadow:8px 8px #c7f36a}h1{font-size:42px;letter-spacing:-.06em;margin-top:0}label{display:block;font-weight:700;margin:18px 0 6px}input{box-sizing:border-box;border:1px solid #171717;font:inherit;padding:12px;width:100%}button{background:#171717;color:#fff;border:0;font:inherit;font-weight:700;margin-top:24px;padding:13px 18px;width:100%}small{color:#57534e}.error{color:#a11f1f;font-weight:700}</style><main class="card"><h1>Ingresar a Afterstage</h1><p>Iniciá sesión para continuar con la conexión segura.</p>${errorMessage ? `<p class="error">${escapeHtml(errorMessage)}</p>` : ""}<form method="post" action="/oauth/login"><input type="hidden" name="return_to" value="${escapeHtml(returnTo)}"><label for="identifier">Usuario o email</label><input id="identifier" name="identifier" autocomplete="username" required><label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required>${captchaSiteKey ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(captchaSiteKey)}" data-action="login"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : ""}<button type="submit">Ingresar y continuar</button></form><small>La contraseña se envía únicamente a Afterstage mediante HTTPS y no se comparte con el MCP.</small></main></html>`;
 
 export const createRemoteMcpServer = (
   manager: ContentManager,
@@ -4174,19 +4180,62 @@ export const mountRemoteMcp = (
     }
     response.set("Cache-Control", "no-store").type("html").send(renderOAuthLogin(returnTo));
   });
-  app.post("/oauth/login", async (request, response, next) => {
+  const oauthLoginRateLimit = createDistributedLoginRateLimit(users);
+  app.post("/oauth/login", requireSecureTransport, oauthLoginRateLimit, async (request, response, next) => {
     try {
       const input = z
         .object({
           return_to: z.string().min(1).max(4000),
           identifier: z.string().min(1).max(180),
           password: z.string().min(1).max(200),
+          "cf-turnstile-response": z.string().max(4096).optional(),
         })
         .parse(request.body);
       const returnTo = oauthReturnPath(input.return_to, publicUrl);
       if (!returnTo) {
         response.status(400).type("html").send("<p>El retorno de autenticación no es válido.</p>");
         return;
+      }
+      if (isLoginCaptchaRequired(request)) {
+        let siteKey: string;
+        try {
+          const configuredSiteKey = loginCaptchaSiteKey();
+          if (!configuredSiteKey) throw new LoginCaptchaUnavailable();
+          siteKey = configuredSiteKey;
+        } catch {
+          response
+            .status(503)
+            .set("Cache-Control", "no-store")
+            .type("html")
+            .send("<p>La protección adicional de acceso no está disponible. Intentá más tarde.</p>");
+          return;
+        }
+        if (!input["cf-turnstile-response"]) {
+          response
+            .status(428)
+            .set("Cache-Control", "no-store")
+            .type("html")
+            .send(renderOAuthLogin(returnTo, "Completá la verificación adicional para continuar.", siteKey));
+          return;
+        }
+        try {
+          const verified = await verifyAdaptiveLoginCaptcha(input["cf-turnstile-response"], request.ip);
+          if (!verified) {
+            response
+              .status(400)
+              .set("Cache-Control", "no-store")
+              .type("html")
+              .send(renderOAuthLogin(returnTo, "La verificación venció o no fue válida. Intentá nuevamente.", siteKey));
+            return;
+          }
+        } catch {
+          response
+            .status(503)
+            .set("Cache-Control", "no-store")
+            .type("html")
+            .send("<p>La protección adicional de acceso no está disponible. Intentá más tarde.</p>");
+          return;
+        }
       }
       const user = await authenticateUser(input.identifier, input.password, users);
       if (!user) {
