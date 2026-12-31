@@ -331,6 +331,7 @@ export class ContentManager {
       sourceLabel: string;
       tags: string[];
       idempotencyKey: string;
+      publicationStandardsRevision?: number;
     },
   ): Promise<ContentItem> {
     if (template.status !== "published" || template.outputType !== "story" || !template.channels.includes("instagram"))
@@ -376,7 +377,7 @@ export class ContentManager {
           instagramCopy: input.instagramCopy,
           tags: input.tags,
           source: input.source,
-          notes: "Borrador diario generado con Gemini. Requiere revisión editorial; no está publicado ni programado.",
+          notes: `Borrador diario generado con Gemini. Requiere revisión editorial; no está publicado ni programado. Estándares editoriales usados: revisión ${input.publicationStandardsRevision ?? 0}.`,
           author: "Afterstage",
           idempotencyKey: input.idempotencyKey,
           socialTemplateId: template.id,

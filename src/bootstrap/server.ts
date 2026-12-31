@@ -166,6 +166,7 @@ const timer = setInterval(
                             imageStatus = input.imageStatus;
                             const notes = [
                               "Pieza diaria generada con Gemini para publicación automática en Instagram.",
+                              `Estándares editoriales usados: revisión ${input.publicationStandardsRevision}.`,
                               input.photo
                                 ? "Imagen de prensa adjunta con crédito, procedencia y política de uso documentada."
                                 : "Foto real, afiche oficial o tapa pendiente. El carrusel no se puede aprobar ni publicar hasta adjuntar y revisar un original válido.",
