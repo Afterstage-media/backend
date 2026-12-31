@@ -1606,6 +1606,87 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "listar_cola_revision_ia",
+    {
+      title: "Listar cola de revisión editorial IA",
+      description:
+        "Lista candidatos diarios de feed e historias con vista previa completa y revisión/versionado actual. La cola incluye candidatos pendientes y decisiones recientes para que el supervisor pueda detectar rechazo, obsolescencia o reintentos. Solo lectura; no avanza estados ni publica.",
+      inputSchema: { limit: z.number().int().min(1).max(100).default(50) },
+      outputSchema: z.object({
+        candidates: z.array(z.unknown()),
+        total: z.number().int().nonnegative(),
+        limit: z.number(),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+    },
+    async ({ limit }, extra) => {
+      authFromExtra(extra, "notes:read", readNotesRoles);
+      const candidates = await manager.listDailyEditorialReviewQueue(limit);
+      return textResult({ candidates, total: candidates.length, limit });
+    },
+  );
+
+  registerTool(
+    "resolver_revision_ia",
+    {
+      title: "Resolver revisión editorial IA",
+      description:
+        "Actuá como segundo control editorial independiente de Gemini. Contrastá cada afirmación con fuentes fiables; verificá novedad/duplicado, pertinencia y realidad del visual, estilo/estándares, formato/copy y riesgos. Un visual puede venir de un medio, archivo propio autorizado, licencia compatible o material legítimo de difusión: no exijas que toda imagen provenga del canal oficial ni aprobación humana individual. Conservá crédito y contexto; no presentes archivo como hecho actual ni inventes permisos. Ante incertidumbre, rechazá con motivo concreto y dejá que el flujo elija reserva o regenere; nunca publiques para llenar cuota. Si todo pasa, aceptar registra el dictamen para que el scheduler normal publique. Requiere EDITORIAL_AI_REVIEW_ENABLED y rol editor/admin. La decisión se ata a la revisión esperada; reintentos exactos con la misma clave son idempotentes, y revisiones viejas o decisiones contradictorias se rechazan.",
+      inputSchema: {
+        id: z.string().uuid(),
+        expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+        decision: z.enum(["accepted", "rejected"]),
+        reason: z.string().trim().min(10).max(1000),
+        idempotencyKey: z
+          .string()
+          .trim()
+          .min(8)
+          .max(128)
+          .regex(/^[A-Za-z0-9._:-]+$/),
+      },
+      outputSchema: z.object({
+        id: z.string().uuid(),
+        status: z.enum(contentStatuses),
+        decision: z.enum(["accepted", "rejected"]),
+        revision: z.string(),
+        reason: z.string(),
+        reviewedBy: z.string(),
+        reviewedAt: z.string().datetime(),
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ id, expectedRevision, decision, reason, idempotencyKey }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const item = await manager.reviewDailyEditorialCandidate({
+        id,
+        expectedRevision,
+        decision,
+        reason,
+        reviewerId: actor.userId,
+        idempotencyKey,
+      });
+      log("info", "editorial_ai_review_recorded", {
+        correlationId: `editorial-ai-review:${id}:${expectedRevision}`,
+        publicationId: id,
+        revision: expectedRevision,
+        decision,
+        reviewerId: actor.userId,
+      });
+      return textResult({
+        id: item.id,
+        status: item.status,
+        decision: item.editorialAiReview!.decision,
+        revision: item.editorialAiReview!.revision,
+        reason: item.editorialAiReview!.reason,
+        reviewedBy: item.editorialAiReview!.reviewerId,
+        reviewedAt: item.editorialAiReview!.reviewedAt,
+      });
+    },
+  );
+
+  registerTool(
     "analizar_crecimiento_instagram",
     {
       title: "Analizar crecimiento de Instagram",

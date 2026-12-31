@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promise
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { regularFeedOccupant, regularFeedDay } from "../../domain/content/instagram-daily-quota.js";
-import { withPublicationReadyEvent } from "../../domain/content/publication-events.js";
+import { publicationRevisionFor, withPublicationReadyEvent } from "../../domain/content/publication-events.js";
 import {
   type ContentInput,
   type ContentItem,
@@ -63,6 +63,15 @@ export interface ContentRepository {
         >
       >,
   ): Promise<ContentItem | undefined>;
+  recordEditorialAiReview(input: {
+    id: string;
+    expectedRevision: string;
+    decision: "accepted" | "rejected";
+    reason: string;
+    reviewerId: string;
+    idempotencyKey: string;
+    reviewedAt: string;
+  }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }>;
   claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean>;
   releaseInstagramRemoval(id: string, attemptId: string): Promise<void>;
   recordInstagramMetrics(id: string, observation: InstagramMetricObservation): Promise<boolean>;
@@ -297,6 +306,51 @@ export class ContentStore implements ContentRepository {
       database.contents[index] = updated;
       await this.write(database);
       return updated;
+    });
+  }
+
+  async recordEditorialAiReview(input: {
+    id: string;
+    expectedRevision: string;
+    decision: "accepted" | "rejected";
+    reason: string;
+    reviewerId: string;
+    idempotencyKey: string;
+    reviewedAt: string;
+  }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }> {
+    return this.serialize(async () => {
+      const database = await this.read();
+      const index = database.contents.findIndex((item) => item.id === input.id);
+      if (index < 0) return { status: "stale" };
+      const current = database.contents[index]!;
+      const previous = current.editorialAiReview;
+      if (previous?.idempotencyKey === input.idempotencyKey) {
+        const sameRequest =
+          previous.revision === input.expectedRevision &&
+          previous.decision === input.decision &&
+          previous.reason === input.reason &&
+          previous.reviewerId === input.reviewerId;
+        return sameRequest ? { status: "recorded", item: current } : { status: "conflict" };
+      }
+      if (previous?.revision === input.expectedRevision) return { status: "conflict" };
+      if (current.status !== "draft" || publicationRevisionFor(current) !== input.expectedRevision)
+        return { status: "stale" };
+      const updated = {
+        ...current,
+        ...(input.decision === "accepted" ? { status: "approved" as const } : {}),
+        editorialAiReview: {
+          decision: input.decision,
+          revision: input.expectedRevision,
+          reason: input.reason,
+          reviewerId: input.reviewerId,
+          idempotencyKey: input.idempotencyKey,
+          reviewedAt: input.reviewedAt,
+        },
+        updatedAt: input.reviewedAt,
+      };
+      database.contents[index] = updated;
+      await this.write(database);
+      return { status: "recorded", item: updated };
     });
   }
 

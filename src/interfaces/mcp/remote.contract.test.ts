@@ -177,6 +177,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "buscar_directorio",
         "buscar_fotos_instagram",
         "consultar_borradores",
+        "listar_cola_revision_ia",
         "corregir_lamina_instagram",
         "seleccionar_ordenar_medios_instagram",
         "crear_carrusel_instagram",
@@ -186,6 +187,7 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
         "listar_reportes_bug",
         "listar_reportes_bug_admin",
         "resolver_reporte_bug",
+        "resolver_revision_ia",
         "crear_serie_social",
         "actualizar_serie_social",
         "actualizar_evento",
@@ -634,6 +636,23 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.equal(draftsResult.total, 1);
     assert.equal(draftsResult.notes[0]?.title, "Primera nota");
 
+    const reviewQueue = await client.callTool({ name: "listar_cola_revision_ia", arguments: { limit: 20 } });
+    assert.equal(reviewQueue.isError, undefined);
+    assert.deepEqual((reviewQueue.structuredContent as { candidates: unknown[] }).candidates, []);
+    currentAuth = authInfo(["press"]);
+    const forbiddenAiReview = await client.callTool({
+      name: "resolver_revision_ia",
+      arguments: {
+        id: firstNote.id,
+        expectedRevision: "a".repeat(64),
+        decision: "accepted",
+        reason: "Esta decisión no debe ser aceptada para rol de prensa.",
+        idempotencyKey: "review-contract-denied",
+      },
+    });
+    assert.equal(forbiddenAiReview.isError, true);
+    currentAuth = authInfo(["editor"]);
+
     const fullNote = await client.callTool({ name: "obtener_nota", arguments: { id: firstNote.id } });
     assert.equal(fullNote.isError, undefined);
     assert.equal((fullNote.structuredContent as { body: string }).body, "Contenido verificable");
@@ -1024,6 +1043,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "buscar_fotos_instagram",
         "cambiar_estado_nota",
         "consultar_borradores",
+        "listar_cola_revision_ia",
         "corregir_lamina_instagram",
         "crear_carrusel_instagram",
         "crear_grafica_tipografica_instagram",
@@ -1037,6 +1057,7 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
         "crear_contacto",
         "crear_nota",
         "recompartir_nota_instagram",
+        "resolver_revision_ia",
         "crear_ruta_correo",
         "eliminar_ruta_correo",
         "get_profile",

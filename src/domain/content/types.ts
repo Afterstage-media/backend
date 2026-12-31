@@ -206,6 +206,14 @@ export type ContentItem = ContentInput & {
   instagramRemovalAttempt?: { attemptId: string; startedAt: string } | null;
   instagramMetricObservations?: InstagramMetricObservation[];
   publicationEvents?: import("./publication-events.js").PublicationReadyEvent[];
+  editorialAiReview?: {
+    decision: "accepted" | "rejected";
+    revision: string;
+    reason: string;
+    reviewerId: string;
+    idempotencyKey: string;
+    reviewedAt: string;
+  };
 };
 
 export type InstagramMetrics = {

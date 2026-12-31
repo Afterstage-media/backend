@@ -1,6 +1,6 @@
 import { regularFeedOccupant, regularFeedDay } from "../../domain/content/instagram-daily-quota.js";
 import { randomUUID } from "node:crypto";
-import { publicationReadyEventFor } from "../../domain/content/publication-events.js";
+import { publicationReadyEventFor, publicationRevisionFor } from "../../domain/content/publication-events.js";
 import { MongoClient, type Collection, type Db } from "mongodb";
 import { ContentManager } from "../../application/content-manager.js";
 import { PressManager } from "../../application/press-manager.js";
@@ -510,6 +510,64 @@ export class MongoContentStore implements ContentRepository {
     });
     const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
     return result.matchedCount === 1 ? this.get(id) : undefined;
+  }
+
+  async recordEditorialAiReview(input: {
+    id: string;
+    expectedRevision: string;
+    decision: "accepted" | "rejected";
+    reason: string;
+    reviewerId: string;
+    idempotencyKey: string;
+    reviewedAt: string;
+  }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }> {
+    const current = await this.get(input.id);
+    if (!current) return { status: "stale" };
+    const previous = current.editorialAiReview;
+    if (previous?.idempotencyKey === input.idempotencyKey) {
+      const sameRequest =
+        previous.revision === input.expectedRevision &&
+        previous.decision === input.decision &&
+        previous.reason === input.reason &&
+        previous.reviewerId === input.reviewerId;
+      return sameRequest ? { status: "recorded", item: current } : { status: "conflict" };
+    }
+    if (previous?.revision === input.expectedRevision) return { status: "conflict" };
+    if (current.status !== "draft" || publicationRevisionFor(current) !== input.expectedRevision)
+      return { status: "stale" };
+    const editorialAiReview = {
+      decision: input.decision,
+      revision: input.expectedRevision,
+      reason: input.reason,
+      reviewerId: input.reviewerId,
+      idempotencyKey: input.idempotencyKey,
+      reviewedAt: input.reviewedAt,
+    };
+    const values = {
+      ...(input.decision === "accepted" ? { status: "approved" } : {}),
+      editorialAiReview,
+      updatedAt: input.reviewedAt,
+    };
+    const revisionSnapshot = {
+      title: current.title,
+      summary: current.summary,
+      instagramCopy: current.instagramCopy,
+      tags: current.tags,
+      source: current.source,
+      assets: current.assets,
+      socialTemplateId: current.socialTemplateId ?? { $exists: false },
+      socialTemplateVersion: current.socialTemplateVersion ?? { $exists: false },
+      socialTemplateData: current.socialTemplateData ?? { $exists: false },
+      visualSource: current.visualSource ?? { $exists: false },
+      requiresRealPhoto: current.requiresRealPhoto ?? { $exists: false },
+    };
+    const result = await this.collection.updateOne(
+      { _id: input.id, status: "draft", ...revisionSnapshot },
+      { $set: values },
+    );
+    if (result.matchedCount !== 1) return { status: "stale" };
+    const item = await this.get(input.id);
+    return item ? { status: "recorded", item } : { status: "stale" };
   }
 
   async claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean> {

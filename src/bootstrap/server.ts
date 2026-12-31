@@ -226,7 +226,8 @@ const timer = setInterval(
                     status: published.status,
                     mediaId: published.remoteIds.instagram ?? null,
                   });
-                  completedFeedSlots.add(dateKey);
+                  if (published.status === "published" && published.remoteIds.instagram)
+                    completedFeedSlots.add(dateKey);
                 }
                 completedFeedSlots.add(slotKey);
                 if (result.ran)
@@ -255,6 +256,47 @@ const timer = setInterval(
               }
               if (completedFeedSlots.has(dateKey)) break;
             }
+          }
+        }
+      }
+      if (process.env.EDITORIAL_AI_REVIEW_ENABLED === "true") {
+        const accepted = await manager.dailyEditorialReviewCandidates(dateKey);
+        const feed = accepted.find((item) => item.type !== "story");
+        if (feed && feed.status !== "published") {
+          try {
+            const published = await manager.publishDailyEditorial(feed.id, dateKey);
+            if (published.status === "published" && published.remoteIds.instagram) {
+              completedFeedSlots.add(dateKey);
+              log("info", "ai_news_daily_reviewed_feed_published", {
+                correlationId: `editorial-news:${dateKey}`,
+                contentId: published.id,
+                mediaId: published.remoteIds.instagram,
+              });
+            }
+          } catch (error) {
+            log("warn", "ai_news_daily_reviewed_feed_publish_failed", {
+              correlationId: `editorial-news:${dateKey}`,
+              contentId: feed.id,
+              errorType: error instanceof Error ? error.name : "UnknownError",
+            });
+          }
+        }
+        const story = accepted.find((item) => item.type === "story");
+        if (story && story.status !== "published") {
+          try {
+            const published = await manager.publishDailyEditorialStory(story.id, dateKey);
+            if (published.status === "published" && published.remoteIds.instagram)
+              log("info", "ai_news_daily_reviewed_story_published", {
+                correlationId: `daily-news-story:${dateKey}`,
+                contentId: published.id,
+                mediaId: published.remoteIds.instagram,
+              });
+          } catch (error) {
+            log("warn", "ai_news_daily_reviewed_story_publish_failed", {
+              correlationId: `daily-news-story:${dateKey}`,
+              contentId: story.id,
+              errorType: error instanceof Error ? error.name : "UnknownError",
+            });
           }
         }
       }
