@@ -246,6 +246,124 @@ const hasReportingDetail = (item: ScrapedItem) => {
     [...new Set(summary.split(" "))].filter((word) => word.length > 2 && !title.split(" ").includes(word)).length >= 5
   );
 };
+const isGoogleNewsUrl = (value: string) => {
+  try {
+    return new URL(value).hostname.toLowerCase() === "news.google.com";
+  } catch {
+    return false;
+  }
+};
+const isGoogleOwnedHost = (value: string) => {
+  const host = new URL(value).hostname.toLowerCase();
+  return (
+    host === "google.com" ||
+    host.endsWith(".google.com") ||
+    host === "googleusercontent.com" ||
+    host.endsWith(".googleusercontent.com") ||
+    host === "gstatic.com" ||
+    host.endsWith(".gstatic.com")
+  );
+};
+const htmlAttribute = (tag: string, attribute: string) =>
+  new RegExp(`\\b${attribute}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, "i").exec(tag)?.[2] ?? "";
+const publicPageMetadata = (html: string, pageUrl: string) => {
+  const tags = [...html.matchAll(/<(?:meta|link)\b[^>]*>/gi)].map((match) => match[0]);
+  const meta = (property: string, attribute = "property") => {
+    const tag = tags.find((candidate) => htmlAttribute(candidate, attribute).toLowerCase() === property.toLowerCase());
+    return tag ? htmlValue(htmlAttribute(tag, "content")) : "";
+  };
+  const canonicalTag = tags.find(
+    (candidate) => /\blink\b/i.test(candidate) && htmlAttribute(candidate, "rel").toLowerCase() === "canonical",
+  );
+  const canonical = cleanNewsUrl(htmlAttribute(canonicalTag ?? "", "href") || meta("og:url"), pageUrl);
+  const title =
+    meta("og:title") ||
+    capture(html, "<h1\\b[^>]*>([\\s\\S]*?)</h1>") ||
+    capture(html, "<title\\b[^>]*>([\\s\\S]*?)</title>");
+  const description = meta("og:description") || meta("description", "name") || meta("twitter:description", "name");
+  const siteName = meta("og:site_name") || meta("application-name", "name");
+  const article = /<article\b[\s\S]*?<\/article>/i.exec(html)?.[0] ?? "";
+  const isPaywalled =
+    /paywall|metered|subscriber.only|subscriber_content|suscriptores|solo.para.suscriptores|contenido.premium/i.test(
+      article,
+    ) || /<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noarchive/i.test(html);
+  const publicParagraphs = !isPaywalled
+    ? [...article.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+        .map((match) => htmlValue(match[1] ?? ""))
+        .filter((paragraph) => paragraph.length >= 30)
+        .slice(0, 4)
+    : [];
+  return {
+    canonical,
+    title: title.slice(0, 220),
+    description: description.slice(0, 900),
+    siteName,
+    publicText: publicParagraphs.join(" ").slice(0, 900),
+  };
+};
+const titlesReferToSameStory = (left: string, right: string) => {
+  const leftTokens = titleTokens(left);
+  const rightTokens = titleTokens(right);
+  const shared = [...leftTokens].filter((token) => rightTokens.has(token)).length;
+  return (
+    sameStoryTitle(left, right) ||
+    (shared >= 2 && shared / Math.min(leftTokens.size || 1, rightTokens.size || 1) >= 0.35)
+  );
+};
+const resolvePublicNewsPage = async (value: string) => {
+  let currentUrl = cleanNewsUrl(value, value);
+  if (!isGoogleNewsUrl(currentUrl)) return undefined;
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    if (!currentUrl) return undefined;
+    try {
+      if (!isGoogleNewsUrl(currentUrl)) await assertPublicUrl(currentUrl);
+      const response = await fetch(currentUrl, {
+        headers: {
+          "User-Agent": "AfterstageNewsBot/1.0 (+https://afterstage.ar)",
+          Accept: "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml",
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        await response.body?.cancel();
+        if (!location || redirects === 5) return undefined;
+        currentUrl = cleanNewsUrl(location, currentUrl);
+        continue;
+      }
+      if (!response.ok || /\b(?:401|403|429)\b/.test(String(response.status))) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const html = await readHtml(response, 1_500_000);
+      const finalUrl = cleanNewsUrl(currentUrl, currentUrl);
+      if (!finalUrl || isGoogleOwnedHost(finalUrl)) return undefined;
+      const metadata = publicPageMetadata(html, finalUrl);
+      const canonicalHost = metadata.canonical ? new URL(metadata.canonical).hostname.replace(/^www\./, "") : "";
+      const finalHost = new URL(finalUrl).hostname.replace(/^www\./, "");
+      const canonicalUrl = metadata.canonical && canonicalHost === finalHost ? metadata.canonical : finalUrl;
+      return { url: canonicalUrl, ...metadata };
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+};
+const enrichGoogleNewsItem = async (item: ScrapedItem) => {
+  const page = await resolvePublicNewsPage(item.url);
+  if (!page?.title || !page.url || !titlesReferToSameStory(item.title, page.title)) return undefined;
+  const sourceName = page.siteName || new URL(page.url).hostname.replace(/^www\./, "");
+  const enriched: ScrapedItem = { ...item, sourceName, title: page.title, url: page.url, summary: page.description };
+  if (hasReportingDetail(enriched)) return enriched;
+  const publicTextEnriched = { ...enriched, summary: page.publicText };
+  return hasReportingDetail(publicTextEnriched) ? publicTextEnriched : undefined;
+};
 const pressIndex = "https://czcomunicacion.com/comunicados";
 const isPressRelease = (url: string) => url.startsWith(pressIndex + "/");
 const sourceStrength = (item: ScrapedItem) =>
@@ -496,7 +614,9 @@ export class AiNewsManager {
       const digest = await this.discoverWeekly(query, 7, 10, correlationId);
       const rejectionCounts: Record<string, number> = {};
       const eligible: EditorialStory[] = [];
-      if (digest.rankingMethod !== "gemini") {
+      if (digest.rankingMethod === "no-verified-evidence") {
+        rejectionCounts["fuente-no-verificable"] = Math.max(1, digest.sourceEnrichment.rejected);
+      } else if (digest.rankingMethod !== "gemini") {
         rejectionCounts["ranking-no-verificado"] = digest.stories.length || 1;
       } else {
         for (const story of digest.stories) {
@@ -795,7 +915,8 @@ export class AiNewsManager {
     stories: EditorialStory[];
     candidatesScanned: number;
     duplicateItemsGrouped: number;
-    rankingMethod: "gemini" | "recency-fallback";
+    rankingMethod: "gemini" | "recency-fallback" | "no-verified-evidence";
+    sourceEnrichment: { attempted: number; resolved: number; rejected: number };
   }> {
     const cleanQuery = query.trim().slice(0, 180);
     if (!cleanQuery) throw new Error("Indicá qué tema musical querés buscar");
@@ -847,13 +968,12 @@ export class AiNewsManager {
     );
     const successfulFeeds = responses.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
     const directItems = await directItemsPromise;
-    if (!successfulFeeds.length && !directItems.read)
-      throw new Error("No se pudo consultar ninguna fuente de noticias en este momento");
     const candidateMap = new Map<string, ScrapedItem>();
     for (const item of directItems.items.sort(editorialOrder)) {
       const published = Date.parse(item.scrapedAt);
-      if (published >= windowStart.getTime() && published <= now + 2 * 60 * 60 * 1000 && !candidateMap.has(item.url))
-        candidateMap.set(item.url, item);
+      const key = canonicalNewsUrl(item.url);
+      if (published >= windowStart.getTime() && published <= now + 2 * 60 * 60 * 1000 && key && !candidateMap.has(key))
+        candidateMap.set(key, item);
     }
     for (const xml of successfulFeeds) {
       for (const entry of newsEntry(xml)) {
@@ -900,14 +1020,68 @@ export class AiNewsManager {
           summary,
           scrapedAt: new Date(publishedAt).toISOString(),
         };
-        const previous = candidateMap.get(url);
+        const key = canonicalNewsUrl(url);
+        if (!key) continue;
+        const previous = candidateMap.get(key);
         if (!previous || (previous.sourceId === item.sourceId && item.summary.length > previous.summary.length))
-          candidateMap.set(url, item);
+          candidateMap.set(key, item);
       }
     }
-    const candidates = [...candidateMap.values()].sort(editorialOrder).slice(0, 120);
-    if (!candidates.length)
-      throw new Error("No encontré noticias recientes con esos términos. Probá una búsqueda más amplia.");
+    for (const item of await this.store.listItems(undefined, 200)) {
+      const published = Date.parse(item.scrapedAt);
+      const key = canonicalNewsUrl(item.url);
+      if (published >= windowStart.getTime() && published <= now + 2 * 60 * 60 * 1000 && key && !candidateMap.has(key))
+        candidateMap.set(key, item);
+    }
+    const sourceEnrichment = {
+      attempted: 0,
+      resolved: 0,
+      rejected: directItems.errors.length + responses.filter((result) => result.status === "rejected").length,
+    };
+    const rawCandidates = [...candidateMap.values()].sort(editorialOrder).slice(0, 120);
+    const candidates: ScrapedItem[] = [];
+    const googleCandidates = rawCandidates.filter((item) => isGoogleNewsUrl(item.url));
+    const directCandidates = rawCandidates.filter((item) => !isGoogleNewsUrl(item.url));
+    for (const item of directCandidates) {
+      if (hasReportingDetail(item)) candidates.push(item);
+      else sourceEnrichment.rejected += 1;
+    }
+    const googleQueue = googleCandidates.slice(0, 40);
+    sourceEnrichment.rejected += googleCandidates.length - googleQueue.length;
+    for (let offset = 0; offset < googleQueue.length; offset += 6) {
+      const batch = googleQueue.slice(offset, offset + 6);
+      sourceEnrichment.attempted += batch.length;
+      const enriched = await Promise.allSettled(batch.map(enrichGoogleNewsItem));
+      for (const result of enriched) {
+        if (result.status === "fulfilled" && result.value) {
+          sourceEnrichment.resolved += 1;
+          candidates.push(result.value);
+        } else sourceEnrichment.rejected += 1;
+      }
+    }
+    candidates.sort(editorialOrder);
+    if (!candidates.length) {
+      console.info(
+        JSON.stringify({
+          at: new Date().toISOString(),
+          level: "info",
+          service: "afterstage-social-manager",
+          event: "ai_news_discovery_no_verified_evidence",
+          correlationId,
+          sourceEnrichment,
+        }),
+      );
+      return {
+        query: cleanQuery,
+        windowStart: windowStart.toISOString(),
+        windowEnd: windowEnd.toISOString(),
+        stories: [],
+        candidatesScanned: 0,
+        duplicateItemsGrouped: 0,
+        rankingMethod: "no-verified-evidence" as const,
+        sourceEnrichment,
+      };
+    }
     await this.store.saveItems(candidates);
     const candidateUrls = new Set(candidates.map((item) => item.url));
     const stored = await this.itemsForUrls(candidateUrls);
@@ -1000,6 +1174,7 @@ export class AiNewsManager {
       candidatesScanned: candidates.length,
       duplicateItemsGrouped: candidates.length - groups.length,
       rankingMethod,
+      sourceEnrichment,
     };
   }
   private async collectSources(sourceId?: string, requirePublicationDate = false) {

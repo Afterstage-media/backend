@@ -38,6 +38,24 @@ class MemoryNewsStore implements AiNewsStore {
   }
 }
 
+const verifiedPublisherPage = (title: string, siteName: string, canonicalUrl: string, description: string) =>
+  new Response(
+    "<html><head><title>" +
+      title +
+      " - " +
+      siteName +
+      '</title><meta property="og:title" content="' +
+      title +
+      '"><meta property="og:site_name" content="' +
+      siteName +
+      '"><meta property="og:description" content="' +
+      description +
+      '"><link rel="canonical" href="' +
+      canonicalUrl +
+      '"></head><body></body></html>',
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+  );
+
 test("mapea el ranking de Gemini por índices a IDs de fuente verificados", async (context) => {
   const store = new MemoryNewsStore();
   const oldKey = process.env.GEMINI_API_KEY;
@@ -48,12 +66,22 @@ test("mapea el ranking de Gemini por índices a IDs de fuente verificados", asyn
   });
   const publishedAt = new Date().toUTCString();
   context.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
-    if (String(input).startsWith("https://news.google.com/")) {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search")) {
       return new Response(
         `<rss><channel><item><title>Festival musical anuncia su regreso</title><link>https://news.google.com/rss/articles/example</link><pubDate>${publishedAt}</pubDate><source>Medio musical</source><description>La próxima edición será en Argentina.</description></item></channel></rss>`,
         { status: 200 },
       );
     }
+    if (url === "https://news.google.com/rss/articles/example")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/notas/festival" } });
+    if (url === "https://93.184.215.14/notas/festival")
+      return verifiedPublisherPage(
+        "Festival musical anuncia su regreso",
+        "Medio musical",
+        url,
+        "La organización confirmó el regreso del festival con tres escenarios, artistas regionales y entradas generales a la venta desde el viernes próximo.",
+      );
     return new Response(
       JSON.stringify({
         candidates: [
@@ -93,11 +121,26 @@ test("agrupa el mismo anuncio de Duki entre medios antes de enviar candidatos a 
   const publishedAt = new Date().toUTCString();
   let modelCandidateCount = -1;
   context.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
-    if (String(input).startsWith("https://news.google.com/"))
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
       return new Response(`<rss><channel>
       <item><title>Duki anunció su gira por 23 provincias con 23 shows - Diario</title><link>https://news.google.com/rss/articles/d1?oc=5</link><pubDate>${publishedAt}</pubDate><source>Diario</source><description>Duki anunció su gira nacional de 23 shows que recorrerá las provincias argentinas durante 2027.</description></item>
       <item><title>Duki confirmó gira nacional: 23 shows en todas las provincias - Otro</title><link>https://news.google.com/rss/articles/d2?oc=5</link><pubDate>${publishedAt}</pubDate><source>Otro</source><description>El artista confirmó las fechas de su gira por las provincias argentinas con 23 shows en 2027.</description></item>
     </channel></rss>`);
+    if (url === "https://news.google.com/rss/articles/d1" || url === "https://news.google.com/rss/articles/d2") {
+      const slug = url.endsWith("/d1") ? "d1" : "d2";
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://93.184.215.14/duki/" + slug },
+      });
+    }
+    if (url === "https://93.184.215.14/duki/d1" || url === "https://93.184.215.14/duki/d2")
+      return verifiedPublisherPage(
+        "Duki anuncia gira por 23 provincias con 23 shows en 2027",
+        url.endsWith("d1") ? "Diario" : "Otro",
+        url,
+        "Duki confirmó una gira nacional que recorrerá 23 provincias argentinas durante 2027 con 23 fechas en salas, festivales y teatros de distintas ciudades.",
+      );
     const body = JSON.parse(String(init?.body ?? "{}"));
     const data = JSON.parse(body.contents[0].parts[0].text).data;
     modelCandidateCount = data.length;
@@ -209,10 +252,20 @@ test("no oculta novedades cuando Gemini devuelve un ranking vacío", async (cont
   });
   const publishedAt = new Date().toUTCString();
   context.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
-    if (String(input).startsWith("https://news.google.com/"))
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
       return new Response(
         `<rss><channel><item><title>La banda anuncia nuevo álbum para Argentina</title><link>https://news.google.com/rss/articles/test</link><pubDate>${publishedAt}</pubDate><source>Medio musical</source></item></channel></rss>`,
         { status: 200 },
+      );
+    if (url === "https://news.google.com/rss/articles/test")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/notas/album" } });
+    if (url === "https://93.184.215.14/notas/album")
+      return verifiedPublisherPage(
+        "La banda anuncia nuevo álbum para Argentina",
+        "Medio musical",
+        url,
+        "La banda anunció un álbum nuevo que se publicará este viernes y tendrá diez canciones inéditas grabadas durante su última gira nacional.",
       );
     return new Response(
       JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ stories: [] }) }] } }] }),
@@ -227,6 +280,191 @@ test("no oculta novedades cuando Gemini devuelve un ranking vacío", async (cont
   assert.equal(result.rankingMethod, "recency-fallback");
   assert.equal(result.stories.length, 1);
   assert.equal(result.stories[0]?.items[0]?.title, "La banda anuncia nuevo álbum para Argentina");
+});
+
+test("resuelve a la fuente editorial, toma metadata pública y nunca manda el RSS agregador a Gemini", async (context) => {
+  const store = new MemoryNewsStore();
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const publishedAt = new Date().toUTCString();
+  let submitted: Array<{ url: string; sourceName: string; summary: string }> = [];
+  context.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
+      return new Response(
+        "<rss><channel><item><title>Los Piojos anuncian Ritual Infinito</title><link>https://news.google.com/rss/articles/ritual?oc=5</link><pubDate>" +
+          publishedAt +
+          "</pubDate><source>Agregador</source><description></description></item><item><title>Los Piojos revelan detalles de Ritual Infinito</title><link>https://news.google.com/rss/articles/ritual-2?oc=5</link><pubDate>" +
+          publishedAt +
+          "</pubDate><source>Agregador</source><description></description></item></channel></rss>",
+        { status: 200 },
+      );
+    if (url === "https://news.google.com/rss/articles/ritual")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/musica/ritual" } });
+    if (url === "https://93.184.215.14/musica/ritual")
+      return verifiedPublisherPage(
+        "Los Piojos anuncian Ritual Infinito",
+        "CMTV",
+        "https://93.184.215.14/musica/ritual?utm_source=feed",
+        "La banda publica Ritual Infinito el 31 de diciembre a las 12:57. El álbum reúne 21 temas y retoma material de su historia en vivo.",
+      );
+    if (url === "https://news.google.com/rss/articles/ritual-2")
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://93.184.215.14/noticias/los-piojos-ritual-infinito" },
+      });
+    if (url === "https://93.184.215.14/noticias/los-piojos-ritual-infinito")
+      return verifiedPublisherPage(
+        "Los Piojos revelan detalles de Ritual Infinito",
+        "Rolling Stone",
+        url,
+        "Rolling Stone confirmó el lanzamiento de Ritual Infinito el 31 de diciembre a las 12:57 y destacó sus 21 canciones con material en vivo de la banda.",
+      );
+    const request = JSON.parse(String(init?.body ?? "{}"));
+    submitted = JSON.parse(request.contents[0].parts[0].text).data;
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: '{"stories":[{"itemIndexes":[0],"relevanceScore":95,"reason":"Fuente directa con datos concretos."}]}',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  });
+  const result = await new AiNewsManager(store).discoverWeekly("Los Piojos Ritual Infinito", 7, 10);
+  assert.equal(result.rankingMethod, "gemini");
+  assert.equal(result.sourceEnrichment.attempted, 2);
+  assert.equal(result.sourceEnrichment.resolved, 2);
+  assert.equal(result.duplicateItemsGrouped, 1);
+  assert.equal(result.stories[0]?.items.length, 2);
+  assert.equal(result.stories[0]?.items[0]?.url, "https://93.184.215.14/musica/ritual");
+  assert.deepEqual(result.stories[0]?.items.map((item) => item.sourceName).sort(), ["CMTV", "Rolling Stone"].sort());
+  assert.match(result.stories[0]?.items[0]?.summary ?? "", /21 temas/);
+  assert.equal(submitted[0]?.url, "https://93.184.215.14/musica/ritual");
+  assert.equal(submitted[0]?.sourceName, "CMTV");
+});
+
+test("descarta títulos vacíos, redirecciones inaccesibles y páginas bloqueadas antes de Gemini", async (context) => {
+  const store = new MemoryNewsStore();
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const publishedAt = new Date().toUTCString();
+  let geminiCalls = 0;
+  let internalDestinationRequested = false;
+  context.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
+      return new Response(
+        "<rss><channel><item><title></title><link>https://news.google.com/rss/articles/empty</link><pubDate>" +
+          publishedAt +
+          "</pubDate></item><item><title>Los Piojos anuncian Ritual Infinito</title><link>https://news.google.com/rss/articles/blocked</link><pubDate>" +
+          publishedAt +
+          "</pubDate></item><item><title>Banda confirma nuevo lanzamiento</title><link>https://news.google.com/rss/articles/failed</link><pubDate>" +
+          publishedAt +
+          "</pubDate></item><item><title>Artista anuncia nuevo show</title><link>https://news.google.com/rss/articles/internal</link><pubDate>" +
+          publishedAt +
+          "</pubDate></item></channel></rss>",
+        { status: 200 },
+      );
+    if (url === "https://news.google.com/rss/articles/blocked")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/blocked" } });
+    if (url === "https://news.google.com/rss/articles/failed")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/failed" } });
+    if (url === "https://news.google.com/rss/articles/internal")
+      return new Response(null, { status: 302, headers: { location: "https://127.0.0.1/private" } });
+    if (url === "https://93.184.215.14/blocked")
+      return new Response("Suscribite para leer", { status: 403, headers: { "content-type": "text/html" } });
+    if (url === "https://93.184.215.14/failed") throw new Error("source offline");
+    if (url === "https://127.0.0.1/private") internalDestinationRequested = true;
+    geminiCalls += 1;
+    return new Response("{}", { status: 200 });
+  });
+  const result = await new AiNewsManager(store).discoverWeekly("Los Piojos Ritual Infinito", 7, 10);
+  assert.equal(result.rankingMethod, "no-verified-evidence");
+  assert.deepEqual(result.stories, []);
+  assert.deepEqual(result.sourceEnrichment, { attempted: 3, resolved: 0, rejected: 3 });
+  assert.equal(geminiCalls, 0);
+  assert.equal(internalDestinationRequested, false);
+  assert.equal(store.items.length, 0);
+});
+
+test("fuentes RSS y Google News caídas devuelven vacío controlado sin activar fallback editorial", async (context) => {
+  const store = new MemoryNewsStore();
+  const source = await new AiNewsManager(store).saveSource({
+    name: "Feed no disponible",
+    url: "https://93.184.215.14/feed.xml",
+    topic: "música",
+  });
+  context.mock.method(globalThis, "fetch", async () => {
+    throw new Error("source unavailable");
+  });
+  const result = await new AiNewsManager(store).discoverWeekly("música Argentina", 7, 10);
+  assert.equal(source.enabled, true);
+  assert.equal(result.rankingMethod, "no-verified-evidence");
+  assert.deepEqual(result.stories, []);
+  assert.equal(result.candidatesScanned, 0);
+});
+
+test("la corrida normal registra una salida vacía y completa sin crear borradores si no hay fuente verificable", async (context) => {
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  let completed = 0;
+  let failed = 0;
+  const store = Object.assign(new MemoryNewsStore(), {
+    beginWeeklyRun: async () => ({ claimed: true, existing: [] }),
+    saveWeeklyRunProgress: async () => {},
+    completeWeeklyRun: async (
+      _key: string,
+      _notes: unknown[],
+      outcome?: { outcome: string; rejectionCounts: Record<string, number> },
+    ) => {
+      completed += 1;
+      assert.equal(outcome?.outcome, "no_eligible_candidate");
+      assert.equal(outcome?.rejectionCounts["fuente-no-verificable"], 1);
+    },
+    failWeeklyRun: async () => {
+      failed += 1;
+    },
+    weeklyRunHistory: async () => [],
+  });
+  const manager = new AiNewsManager(store);
+  manager.discoverWeekly = async () => ({
+    query: "música Argentina noticias",
+    windowStart: "2026-12-24T00:00:00.000Z",
+    windowEnd: "2026-12-31T00:00:00.000Z",
+    stories: [],
+    candidatesScanned: 0,
+    duplicateItemsGrouped: 0,
+    rankingMethod: "no-verified-evidence",
+    sourceEnrichment: { attempted: 1, resolved: 0, rejected: 1 },
+  });
+  const result = await manager.runWeeklyDrafts(
+    async () => assert.fail("no debe crear un borrador sin evidencia"),
+    "fixture",
+    new Date("2026-12-31T15:00:00.000Z"),
+  );
+  assert.ok("outcome" in result);
+  assert.equal(result.outcome, "no_eligible_candidate");
+  assert.equal(result.drafts.length, 0);
+  assert.equal(completed, 1);
+  assert.equal(failed, 0);
 });
 
 test("asigna las referencias desde los ítems enviados y no desde IDs generados por Gemini", async (context) => {
@@ -754,7 +992,7 @@ test("no redacta borradores automáticos a partir de un titular repetido como re
   const manager = new AiNewsManager(store);
   const result = await manager.runDailyStoryDraft(async () => assert.fail("no debe redactar"));
   assert.equal(result.reason, "no-fresh-story");
-  assert.equal(store.items[0]?.summary, "");
+  assert.equal(store.items.length, 0);
 });
 
 test("rota enfoques comparables, sin reemplazar una noticia fuerte ni reciclar una ya cubierta", () => {

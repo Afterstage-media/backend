@@ -175,7 +175,12 @@ const aiNewsWeeklyOutputSchema = z.object({
   ),
   candidatesScanned: z.number().int(),
   duplicateItemsGrouped: z.number().int(),
-  rankingMethod: z.enum(["gemini", "recency-fallback"]),
+  rankingMethod: z.enum(["gemini", "recency-fallback", "no-verified-evidence"]),
+  sourceEnrichment: z.object({
+    attempted: z.number().int().nonnegative(),
+    resolved: z.number().int().nonnegative(),
+    rejected: z.number().int().nonnegative(),
+  }),
 });
 
 const runMcpIdempotentOperation = async <T extends Record<string, unknown>>(
@@ -850,7 +855,7 @@ export const createRemoteMcpServer = (
     {
       title: "Buscar y ordenar novedades musicales recientes",
       description:
-        "Consulta las fuentes activas de AfterStage y búsquedas temáticas de Google News RSS, agrupa coberturas del mismo hecho y prioriza con Gemini hasta diez novedades. Cada historia devuelve itemIds, fuentes, prioridad y motivo. El modo de respaldo no equivale a curaduría. No publica ni crea borradores; pasá los itemIds de una sola historia a generar_borrador_novedad para guardarla.",
+        "Consulta fuentes activas de AfterStage y Google News RSS. Resuelve enlaces del agregador hacia páginas públicas del medio, extrae solo evidencia pública limitada y descarta fuentes inaccesibles o sin datos concretos antes del ranking. Agrupa el mismo hecho y prioriza con Gemini hasta diez novedades; si no logra verificar evidencia, devuelve historias vacías. Cada historia devuelve itemIds, fuentes, prioridad y motivo. El modo de respaldo no equivale a curaduría. No publica ni crea borradores; pasá los itemIds de una sola historia a generar_borrador_novedad para guardarla.",
       inputSchema: {
         query: z.string().trim().min(1).max(180).default("música Argentina"),
         days: z.number().int().min(1).max(14).default(7),
