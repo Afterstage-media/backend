@@ -215,7 +215,8 @@ export class ContentStore implements ContentRepository {
       const database = await this.read();
       if (input.idempotencyKey) {
         const existing = database.contents.find(
-          (item) => item.idempotencyKey === input.idempotencyKey || item.creationIdempotencyKey === input.idempotencyKey,
+          (item) =>
+            item.idempotencyKey === input.idempotencyKey || item.creationIdempotencyKey === input.idempotencyKey,
         );
         if (existing) return existing;
       }
