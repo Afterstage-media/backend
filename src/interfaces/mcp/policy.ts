@@ -1,6 +1,7 @@
 import { hasAnyRole, type Actor, type Role } from "../http/security.js";
 
 export const mcpScopes = [
+  "capabilities:role-derived",
   "notes:read",
   "notes:write",
   "agenda:read",
@@ -25,6 +26,7 @@ export const mcpScopes = [
 export type McpScope = (typeof mcpScopes)[number];
 
 export const mcpScopeRoles: Record<McpScope, readonly Role[]> = {
+  "capabilities:role-derived": ["admin", "editor", "press", "community", "directory", "auditor", "social"],
   "notes:read": ["admin", "editor", "press", "auditor"],
   "notes:write": ["admin", "editor"],
   "agenda:read": ["admin", "press", "auditor"],
@@ -268,6 +270,8 @@ const restrictedTools: Record<string, readonly Role[]> = {
 
 export const canUseScope = (actor: Pick<Actor, "roles" | "permissions">, scope: string): boolean => {
   if (!Object.hasOwn(mcpScopeRoles, scope)) return false;
+  if (scope === "capabilities:role-derived")
+    return hasAnyRole(actor, mcpScopeRoles[scope as McpScope]) || actor.permissions.length > 0;
   if (scope === "instagram:metrics")
     return hasAnyRole(actor, ["admin", "social"]) || actor.permissions.includes("instagram:metrics");
   if (scope === "instagram:publish")
@@ -289,7 +293,7 @@ export const canUseTool = (
   if (
     !required.every(
       (scope) =>
-        scopes.includes(scope) &&
+        (scopes.includes(scope) || scopes.includes("capabilities:role-derived")) &&
         // Editors may read the weekly selection because it contains only public event fields.
         (name === "seleccion_semanal_agenda" && scope === "agenda:read" && hasAnyRole(actor, ["editor"])
           ? true
