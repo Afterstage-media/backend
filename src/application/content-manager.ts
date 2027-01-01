@@ -147,6 +147,20 @@ const markPhotoRightsPending = (asset: ContentItem["assets"][number]) =>
     ? { ...asset, photoRights: { ...asset.photoRights, review: { status: "pending" as const } } }
     : asset;
 
+const instagramDraftSourceFingerprint = (item: ContentItem) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify({
+        title: item.title,
+        summary: item.summary,
+        body: item.body,
+        instagramCopy: item.instagramCopy,
+        tags: item.tags,
+        source: item.source,
+      }),
+    )
+    .digest("hex");
+
 export class ContentManager {
   private readonly openverse = new OpenverseClient();
   constructor(
@@ -1591,12 +1605,14 @@ export class ContentManager {
   ): Promise<ContentItem> {
     const current = await this.required(id);
     if (current.socialRenderedAt) {
-      if (
+      const exactReplay =
         current.socialTemplateId === template.id &&
-        JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data)
-      )
-        return current;
-      throw new EditorialReviewError("conflict");
+        JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data) &&
+        current.socialRenderExpectedUpdatedAt === expectedUpdatedAt;
+      if (exactReplay) return current;
+      if (current.socialRenderSourceFingerprint === instagramDraftSourceFingerprint(current)) {
+        throw new EditorialReviewError(expectedUpdatedAt === current.updatedAt ? "conflict" : "stale_revision");
+      }
     }
     if (
       current.status !== "draft" ||
@@ -1681,10 +1697,13 @@ export class ContentManager {
         type: template.outputType,
         assets,
         socialSlides,
+        editorialAiReview: undefined,
         socialTemplateId: template.id,
         socialTemplateVersion: template.templateVersion,
         socialTemplateData: data,
         socialRenderedAt: new Date().toISOString(),
+        socialRenderExpectedUpdatedAt: expectedUpdatedAt,
+        socialRenderSourceFingerprint: instagramDraftSourceFingerprint(current),
         visualSource: "photograph",
       },
       expectedUpdatedAt,

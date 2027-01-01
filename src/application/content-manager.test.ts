@@ -1565,6 +1565,18 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
         id: story.id,
         expectedRevision: currentRevision,
         decision: "accepted",
+        reason: "La misma clave no puede cambiar el resultado del dictamen.",
+        reviewerId: "dot-reviewer",
+        idempotencyKey: "review:story:reject1",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: story.id,
+        expectedRevision: currentRevision,
+        decision: "accepted",
         reason: "La revisión debería haber sido regenerada.",
         reviewerId: "dot-reviewer",
         idempotencyKey: "review:story:conflicting",
@@ -2141,6 +2153,93 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     ).id,
     normalDraft.id,
   );
+  const rerenderDraft = await makeDraft("Banda Horizonte");
+  const firstRendered = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Banda Horizonte anuncia música", body: "La banda confirmó novedades del próximo disco." },
+    rerenderDraft.updatedAt,
+  );
+  await manager.admitExistingDraftToEditorialReview({
+    id: rerenderDraft.id,
+    day: "2030-04-03",
+    dayType: "normal",
+    expectedUpdatedAt: firstRendered.updatedAt,
+  });
+  const firstPreviewRevision = publicationRevisionFor(firstRendered);
+  assert.ok(firstPreviewRevision);
+  const rejectedPreview = await manager.reviewDailyEditorialCandidate({
+    id: rerenderDraft.id,
+    expectedRevision: firstPreviewRevision,
+    decision: "rejected",
+    reason: "La foto de archivo no corresponde a la noticia actual.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:reject-preview-one",
+  });
+  assert.equal(rejectedPreview.editorialAiReview?.decision, "rejected");
+  const editedDraft = await manager.update(rerenderDraft.id, {
+    title: "Banda Horizonte recuerda su show de archivo",
+    summary: "Una mirada retrospectiva al concierto pasado.",
+    body: "La banda revisita el registro de su presentación anterior.",
+    instagramCopy: "Un repaso por el show de archivo de Banda Horizonte.",
+  });
+  const rerendered = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
+    editedDraft.updatedAt,
+  );
+  assert.equal(rerendered.id, rerenderDraft.id);
+  assert.equal(rerendered.status, "draft");
+  assert.equal(rerendered.editorialAiReview, undefined);
+  assert.notEqual(publicationRevisionFor(rerendered), firstPreviewRevision);
+  assert.equal((await manager.store.list()).length, normalInitialCount + 1);
+  const rerenderRevision = publicationRevisionFor(rerendered)!;
+  const currentQueueAfterRerender = (await manager.listDailyEditorialReviewQueue()).find(
+    (entry) => entry.id === rerenderDraft.id,
+  );
+  assert.ok(currentQueueAfterRerender);
+  assert.equal(currentQueueAfterRerender.revision, rerenderRevision);
+  const replayedRerender = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
+    rerendered.updatedAt,
+  );
+  assert.equal(replayedRerender.updatedAt, rerendered.updatedAt);
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        rerenderDraft.id,
+        template,
+        { headline: "Contenido diferente", body: "Otra decisión para la misma clave." },
+        rerendered.updatedAt,
+      ),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        rerenderDraft.id,
+        template,
+        { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
+        normalDraft.updatedAt,
+      ),
+    (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
+  );
+  await reviewRights(rerenderDraft.id, "Banda Horizonte");
+  const rightsCurrentRevision = publicationRevisionFor(await manager.required(rerenderDraft.id))!;
+  const acceptedRerender = await manager.reviewDailyEditorialCandidate({
+    id: rerenderDraft.id,
+    expectedRevision: rightsCurrentRevision,
+    decision: "accepted",
+    reason: "La foto y el texto corresponden al contexto retrospectivo.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:accept-preview-two",
+  });
+  assert.equal(acceptedRerender.status, "approved");
+  assert.equal(acceptedRerender.editorialAiReview?.revision, rightsCurrentRevision);
+  assert.equal(publishCalls, 0);
   const admittedNormal = await manager.admitExistingDraftToEditorialReview({
     id: normalDraft.id,
     day: "2030-04-01",
