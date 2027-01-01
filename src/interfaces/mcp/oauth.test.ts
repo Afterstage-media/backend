@@ -58,7 +58,7 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
     {
       redirectUri: client.redirect_uris[0]!,
       codeChallenge: "challenge",
-      scopes: ["notes:read", "notes:write"],
+      scopes: ["capabilities:role-derived"],
       state: "state-1",
       resource: resourceUrl,
     },
@@ -94,7 +94,7 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
     resourceUrl,
   );
   assert.equal(tokens.token_type, "bearer");
-  assert.equal(tokens.scope, "notes:read notes:write");
+  assert.equal(tokens.scope, "capabilities:role-derived");
   assert.ok(tokens.refresh_token);
 
   const authInfo = await provider.verifyAccessToken(tokens.access_token);
@@ -104,13 +104,19 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
   assert.ok(Array.isArray(authInfo.extra?.grantedTools));
   assert.equal(authInfo.extra?.toolGrantPolicy, "scope_derived");
   assert.ok(authInfo.extra.grantedTools.includes("crear_nota"));
+  assert.ok(!authInfo.extra.grantedTools.includes("eliminar_publicacion_instagram"));
   assert.ok(authInfo.extra.grantedTools.includes("recuperar_fallo_publicacion"));
   assert.ok(!authInfo.extra.grantedTools.includes("publicar_nota_instagram"));
-  assert.deepEqual(authInfo.scopes, ["notes:read", "notes:write"]);
+  assert.deepEqual(authInfo.scopes, ["capabilities:role-derived"]);
   const grants = await store.listAccessGrants(user.id);
   assert.equal(grants.length, 1);
   assert.equal(grants[0]?.clientId, client.client_id);
-  assert.deepEqual(grants[0]?.scopes, ["notes:read", "notes:write"]);
+  assert.deepEqual(grants[0]?.scopes, ["capabilities:role-derived"]);
+  user.roles = ["auditor"];
+  const refreshedRole = await provider.verifyAccessToken(tokens.access_token);
+  assert.ok(refreshedRole.extra?.grantedTools?.includes("listar_notas"));
+  assert.ok(!refreshedRole.extra?.grantedTools?.includes("crear_nota"));
+  assert.deepEqual(refreshedRole.extra?.roles, ["auditor"]);
   assert.equal(await store.revokeAccessGrant(user.id, grants[0]!.id), true);
   await assert.rejects(() => provider.verifyAccessToken(tokens.access_token), /access token no es válido/);
 
