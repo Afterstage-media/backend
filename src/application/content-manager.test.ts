@@ -2162,6 +2162,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     tags: ["Festival Prisma", "Mendoza", "residencia acústica"],
     source: "https://press.example.test/festival-prisma-mendoza-residencia",
   });
+  const originalPhotoId = rerenderDraft.assets[0]!.id;
   const firstRendered = await manager.prepareExistingInstagramDraft(
     rerenderDraft.id,
     template,
@@ -2200,6 +2201,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   assert.equal(rerendered.id, rerenderDraft.id);
   assert.equal(rerendered.status, "draft");
   assert.equal(rerendered.editorialAiReview, undefined);
+  assert.equal(rerendered.socialSlides?.[0]?.source.id, originalPhotoId);
   assert.notEqual(publicationRevisionFor(rerendered), firstPreviewRevision);
   assert.equal((await manager.store.list()).length, normalInitialCount + 1);
   const rerenderRevision = publicationRevisionFor(rerendered)!;
