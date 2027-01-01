@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
-import { SocialTemplateRenderer } from "./social-template-renderer.js";
+import { fitTextToBox, SocialTemplateRenderer } from "./social-template-renderer.js";
 import type { EditorialPressImage } from "./editorial-press-image.js";
 
 const photo: EditorialPressImage = {
@@ -76,4 +76,30 @@ test("usa el color foreground de la plantilla para que las láminas oscuras sean
     brightTextPixels.length > 100,
     `el titular debería contrastar con el fondo carbón (${brightTextPixels.length})`,
   );
+});
+
+test("ajusta por ancho medido el titular largo y conserva palabras extensas y acentos", async () => {
+  const headline = "Alta Suciedad: 30 años en 2027, homenaje superextraordinariamentecelebrable";
+  const layout = await fitTextToBox(headline, 920, 542, 76, 48);
+  assert.ok(layout.lines.length <= layout.maxLines);
+  assert.ok(layout.widths.every((width) => width <= 920));
+  assert.equal(layout.lines.join("").replace(/\s/g, ""), headline.replace(/\s/g, ""));
+  const template = {
+    slug: "noticia-musical",
+    canvas: { width: 1080, height: 1350 },
+    artworkSvg: "",
+    visualStyle: {
+      palette: { background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808" },
+    },
+    slides: [{ titleField: "headline", bodyField: "summary", background: "#111114", accent: "#7b35ff" }],
+  } as any;
+  const [rendered] = await new SocialTemplateRenderer().render(template, { title: headline, assets: [] } as any, {
+    headline,
+    summary: "Un contexto breve y verificado.",
+  });
+  assert.ok(rendered);
+  const metadata = await sharp(rendered.buffer).metadata();
+  assert.equal(metadata.width, 1080);
+  assert.equal(metadata.height, 1350);
+  assert.equal(metadata.format, "png");
 });

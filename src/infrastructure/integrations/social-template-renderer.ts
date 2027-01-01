@@ -27,6 +27,22 @@ const wrap = (value: string, limit: number, maxLines: number) => {
   if (lines.length <= maxLines) return lines;
   return [...lines.slice(0, maxLines - 1), `${lines[maxLines - 1]!.slice(0, Math.max(0, limit - 1))}…`];
 };
+const svgTextLines = (
+  lines: string[],
+  x: number,
+  y: number,
+  fontSize: number,
+  lineHeight: number,
+  fill: string,
+  weight = 700,
+) =>
+  lines
+    .map(
+      (line, index) =>
+        `<text x="${x}" y="${y + index * lineHeight}" font-family="Arial,sans-serif" font-size="${fontSize}" font-weight="${weight}" fill="${fill}">${xml(line)}</text>`,
+    )
+    .join("");
+
 const svgText = (
   value: string,
   x: number,
@@ -37,13 +53,92 @@ const svgText = (
   weight = 700,
   limit = 24,
   lines = 5,
-) =>
-  wrap(value, limit, lines)
-    .map(
-      (line, index) =>
-        `<text x="${x}" y="${y + index * lineHeight}" font-family="Arial,sans-serif" font-size="${fontSize}" font-weight="${weight}" fill="${fill}">${xml(line)}</text>`,
-    )
-    .join("");
+) => svgTextLines(wrap(value, limit, lines), x, y, fontSize, lineHeight, fill, weight);
+
+export type FittedTextLayout = {
+  lines: string[];
+  widths: number[];
+  fontSize: number;
+  lineHeight: number;
+  maxLines: number;
+};
+
+export const measureSvgTextWidth = async (value: string, fontSize: number) => {
+  if (!value) return 0;
+  const width = Math.max(1, Math.ceil(Array.from(value).length * fontSize + fontSize * 2));
+  const height = Math.ceil(fontSize * 1.6);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><text x="0" y="${fontSize}" font-family="Arial,sans-serif" font-size="${fontSize}" font-weight="900" fill="#000000">${xml(value)}</text></svg>`;
+  const { info } = await sharp(Buffer.from(svg)).trim().png().toBuffer({ resolveWithObject: true });
+  return info.width;
+};
+
+export const fitTextToBox = async (
+  value: string,
+  maxWidth: number,
+  availableHeight: number,
+  initialFontSize: number,
+  minFontSize = 48,
+): Promise<FittedTextLayout> => {
+  const layoutAt = async (fontSize: number): Promise<FittedTextLayout> => {
+    const lineHeight = fontSize + 16;
+    const maxLines = Math.min(5, Math.max(1, Math.floor((availableHeight - fontSize) / lineHeight) + 1));
+    const lines: string[] = [];
+    const widths: number[] = [];
+    let line = "";
+    let lineWidth = 0;
+    const pushLine = () => {
+      if (!line) return;
+      lines.push(line);
+      widths.push(lineWidth);
+      line = "";
+      lineWidth = 0;
+    };
+    for (const word of value.trim().split(/\s+/).filter(Boolean)) {
+      const candidate = line ? `${line} ${word}` : word;
+      const candidateWidth = await measureSvgTextWidth(candidate, fontSize);
+      if (candidateWidth <= maxWidth) {
+        line = candidate;
+        lineWidth = candidateWidth;
+        continue;
+      }
+      pushLine();
+      let fragment = "";
+      let fragmentWidth = 0;
+      for (const character of Array.from(word)) {
+        const nextFragment = fragment + character;
+        const nextWidth = await measureSvgTextWidth(nextFragment, fontSize);
+        if (fragment && nextWidth > maxWidth) {
+          lines.push(fragment);
+          widths.push(fragmentWidth);
+          fragment = character;
+          fragmentWidth = await measureSvgTextWidth(fragment, fontSize);
+        } else {
+          fragment = nextFragment;
+          fragmentWidth = nextWidth;
+        }
+      }
+      line = fragment;
+      lineWidth = fragmentWidth;
+    }
+    pushLine();
+    return { lines, widths, fontSize, lineHeight, maxLines };
+  };
+  let best = await layoutAt(minFontSize);
+  if (best.lines.length > best.maxLines) throw new Error("El titular supera el espacio disponible en la plantilla");
+  let low = minFontSize;
+  let high = initialFontSize;
+  while (low <= high) {
+    let candidateFontSize = Math.floor((low + high) / 2);
+    candidateFontSize -= candidateFontSize % 2;
+    if (candidateFontSize < low) candidateFontSize = low;
+    const candidate = await layoutAt(candidateFontSize);
+    if (candidate.lines.length <= candidate.maxLines) {
+      best = candidate;
+      low = candidateFontSize + 2;
+    } else high = candidateFontSize - 1;
+  }
+  return best;
+};
 const readBounded = async (response: Response, maxBytes: number) => {
   if (!response.body) throw new Error("La foto adjunta no devolvió contenido");
   const reader = response.body.getReader();
@@ -119,9 +214,12 @@ export class SocialTemplateRenderer {
       }
       const { width, height } = template.canvas;
       const titleFont = title.length > 52 ? 62 : title.length > 30 ? 76 : 94;
+      const titleTop = 390;
+      const bodyTop = Math.round(height * 0.72);
+      const titleLayout = await fitTextToBox(title || item.title, width - 160, bodyTop - titleTop - 40, titleFont);
       const primaryTextColor = imageLayer ? "#ffffff" : template.visualStyle.palette.foreground;
       const secondaryTextColor = primaryTextColor;
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/><text x="80" y="240" font-family="Arial,sans-serif" font-size="32" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${svgText(title || item.title, 80, 390, titleFont, titleFont + 16, primaryTextColor, 900, 22, 5)}${svgText(body, 80, Math.round(height * 0.72), 36, 48, secondaryTextColor, 500, 46, 4)}<text x="80" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text></svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/><text x="80" y="240" font-family="Arial,sans-serif" font-size="32" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${svgTextLines(titleLayout.lines, 80, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgText(body, 80, Math.round(height * 0.72), 36, 48, secondaryTextColor, 500, 46, 4)}<text x="80" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text></svg>`;
       const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
       assets.push({ buffer, altText: `${item.title} — diapositiva ${index + 1}`, credit: item.photographer || "" });
     }
