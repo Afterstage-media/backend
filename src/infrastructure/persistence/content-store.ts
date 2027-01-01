@@ -41,7 +41,7 @@ export interface ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
-          | "creationIdempotencyKey"
+          | "editorialLaneKey"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -67,7 +67,7 @@ export interface ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
-          | "creationIdempotencyKey"
+          | "editorialLaneKey"
         >
       >,
     expectedUpdatedAt?: string,
@@ -207,7 +207,7 @@ export class ContentStore implements ContentRepository {
 
   async findByIdempotencyKey(key: string): Promise<ContentItem | undefined> {
     return (await this.read()).contents.find(
-      (item) => item.idempotencyKey === key || item.creationIdempotencyKey === key,
+      (item) => item.idempotencyKey === key,
     );
   }
 
@@ -216,8 +216,7 @@ export class ContentStore implements ContentRepository {
       const database = await this.read();
       if (input.idempotencyKey) {
         const existing = database.contents.find(
-          (item) =>
-            item.idempotencyKey === input.idempotencyKey || item.creationIdempotencyKey === input.idempotencyKey,
+          (item) => item.idempotencyKey === input.idempotencyKey,
         );
         if (existing) return existing;
       }
@@ -305,7 +304,7 @@ export class ContentStore implements ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
-          | "creationIdempotencyKey"
+          | "editorialLaneKey"
         >
       >,
     expectedUpdatedAt?: string,
