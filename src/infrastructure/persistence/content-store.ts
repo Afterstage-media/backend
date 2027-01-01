@@ -213,9 +213,7 @@ export class ContentStore implements ContentRepository {
     return this.serialize(async () => {
       const database = await this.read();
       if (input.idempotencyKey) {
-        const existing = database.contents.find(
-          (item) => item.idempotencyKey === input.idempotencyKey,
-        );
+        const existing = database.contents.find((item) => item.idempotencyKey === input.idempotencyKey);
         if (existing) return existing;
       }
       const now = new Date().toISOString();
