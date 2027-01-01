@@ -2041,6 +2041,120 @@ test("solo crea teaser story con carrusel diario confirmado por Meta y usa CTA d
   assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-31"), undefined);
 });
 
+test("las historias con clave de creación propia conviven con feed publicado y comparten solo el cupo máximo de dos stories", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-story-with-published-feed-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const oldFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  context.after(() => {
+    if (oldFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = oldFlag;
+  });
+  let publications = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async (item: { id: string }) => {
+        publications += 1;
+        return { instagram: `fixture-story-remote-${item.id}` };
+      },
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const day = "2026-12-30";
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  const feed = await manager.create({
+    type: "carousel",
+    title: "Festival publica su programación completa",
+    summary: "La programación incluye cuatro escenarios y entradas disponibles desde el viernes.",
+    body: "La grilla completa se publicó hoy.",
+    channels: ["instagram"],
+    idempotencyKey: `weekly-news:${day}:feed-0915`,
+  });
+  await manager.store.update(feed.id, {
+    status: "published",
+    publishedAt: `${day}T13:00:00.000Z`,
+    remoteIds: { instagram: "fixture-published-feed" },
+    publishedMediaId: "fixture-published-feed",
+  });
+
+  const stories = await Promise.all(
+    [
+      { city: "Córdoba", artist: "Banda Prisma", detail: "presentará su nuevo disco en una fecha adicional" },
+      { city: "Rosario", artist: "Luna Roja", detail: "confirmó un concierto propio para marzo" },
+      { city: "Mendoza", artist: "Trío Sur", detail: "sumó una parada a su gira de otoño" },
+    ].map(({ city, artist, detail }, index) =>
+      manager.prepareEditorialStoryDraft(template, {
+        title: `${artist} ${detail} en ${city}`,
+        summary: `${artist} ${detail}. La presentación será el ${12 + index} de marzo.`,
+        headline: `${artist} llega a ${city}`,
+        body: `${artist} ${detail}. La presentación será el ${12 + index} de marzo · Fuente: Prensa`,
+        instagramCopy: `${artist} ${detail} en ${city}.`,
+        source: `https://press.example/fecha-${city.toLowerCase()}`,
+        sourceLabel: "Prensa",
+        tags: ["música", city],
+        idempotencyKey: `afterstage-story-${day.replaceAll("-", "")}-${city.toLowerCase()}-v1`,
+      }),
+    ),
+  );
+  const admittedStories = await Promise.all(
+    stories.map((story) =>
+      manager.admitExistingDraftToEditorialReview({
+        id: story.id,
+        day,
+        dayType: "normal",
+        expectedUpdatedAt: story.updatedAt,
+      }),
+    ),
+  );
+  assert.deepEqual(admittedStories.map((story) => story.id).sort(), stories.map((story) => story.id).sort());
+  assert.ok(admittedStories.every((story, index) => story.idempotencyKey === stories[index]!.idempotencyKey));
+
+  const reviews = await Promise.all(
+    admittedStories.map(async (story, index) => {
+      const revision = publicationRevisionFor(story);
+      assert.ok(revision);
+      try {
+        const accepted = await manager.reviewDailyEditorialCandidate({
+          id: story.id,
+          expectedRevision: revision,
+          decision: "accepted",
+          reason: "Fuente, actualidad, foto y copy verificados para la audiencia.",
+          reviewerId: "synthetic-dot",
+          idempotencyKey: `review:published-feed-story:${index}`,
+        });
+        assert.equal(accepted.editorialAiReview?.revision, revision);
+        assert.equal(instagramPhotoRightsReadiness(accepted).ready, true);
+        return accepted;
+      } catch (error) {
+        assert.ok(error instanceof EditorialReviewError && error.reason === "conflict");
+        return undefined;
+      }
+    }),
+  );
+  const acceptedStories = reviews.filter((story) => story !== undefined);
+  assert.equal(acceptedStories.length, 2);
+  assert.equal(publications, 0);
+
+  const schedulerStories = (await manager.dailyEditorialReviewCandidates(day))
+    .filter((story) => story.type === "story" && story.status !== "published")
+    .slice(0, 2);
+  assert.equal(schedulerStories.length, 2);
+  for (const story of schedulerStories) await manager.publishDailyEditorialStory(story.id, day);
+  assert.equal(publications, 2);
+  for (const story of schedulerStories) {
+    const published = await manager.required(story.id);
+    assert.equal(published.status, "published");
+    assert.equal(published.remoteIds.instagram, `fixture-story-remote-${story.id}`);
+  }
+  await manager.publishDailyEditorialStory(schedulerStories[0]!.id, day);
+  assert.equal(publications, 2);
+});
+
 test("la historia automática integra foto documental pertinente, crédito y procedencia en el arte publicado", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-story-photo-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
