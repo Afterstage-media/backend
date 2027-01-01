@@ -38,6 +38,9 @@ export interface ContentRepository {
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
           | "instagramRemovalAttempt"
+          | "editorialAiReview"
+          | "socialRenderExpectedUpdatedAt"
+          | "socialRenderSourceFingerprint"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -60,6 +63,9 @@ export interface ContentRepository {
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
           | "instagramRemovalAttempt"
+          | "editorialAiReview"
+          | "socialRenderExpectedUpdatedAt"
+          | "socialRenderSourceFingerprint"
         >
       >,
     expectedUpdatedAt?: string,
@@ -289,6 +295,9 @@ export class ContentStore implements ContentRepository {
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
           | "instagramRemovalAttempt"
+          | "editorialAiReview"
+          | "socialRenderExpectedUpdatedAt"
+          | "socialRenderSourceFingerprint"
         >
       >,
     expectedUpdatedAt?: string,

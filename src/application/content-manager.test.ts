@@ -1565,6 +1565,18 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
         id: story.id,
         expectedRevision: currentRevision,
         decision: "accepted",
+        reason: "La misma clave no puede cambiar el resultado del dictamen.",
+        reviewerId: "dot-reviewer",
+        idempotencyKey: "review:story:reject1",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: story.id,
+        expectedRevision: currentRevision,
+        decision: "accepted",
         reason: "La revisión debería haber sido regenerada.",
         reviewerId: "dot-reviewer",
         idempotencyKey: "review:story:conflicting",
@@ -2141,6 +2153,101 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     ).id,
     normalDraft.id,
   );
+  const rerenderInitial = await makeDraft("Festival Prisma");
+  const rerenderDraft = await manager.update(rerenderInitial.id, {
+    title: "Festival Prisma abre una residencia en Mendoza",
+    summary: "El ciclo mensual suma una fecha íntima en el Teatro Central.",
+    body: "La residencia propone conciertos acústicos con repertorio de archivo y conversaciones posteriores.",
+    instagramCopy: "Festival Prisma inicia una residencia acústica mensual en Mendoza.",
+    tags: ["Festival Prisma", "Mendoza", "residencia acústica"],
+    source: "https://press.example.test/festival-prisma-mendoza-residencia",
+  });
+  const firstRendered = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Festival Prisma llega a Mendoza", body: "Una residencia acústica mensual." },
+    rerenderDraft.updatedAt,
+  );
+  await manager.admitExistingDraftToEditorialReview({
+    id: rerenderDraft.id,
+    day: "2030-04-03",
+    dayType: "normal",
+    expectedUpdatedAt: firstRendered.updatedAt,
+  });
+  const firstPreviewRevision = publicationRevisionFor(firstRendered);
+  assert.ok(firstPreviewRevision);
+  const rejectedPreview = await manager.reviewDailyEditorialCandidate({
+    id: rerenderDraft.id,
+    expectedRevision: firstPreviewRevision,
+    decision: "rejected",
+    reason: "La foto de archivo no corresponde a la noticia actual.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:reject-preview-one",
+  });
+  assert.equal(rejectedPreview.editorialAiReview?.decision, "rejected");
+  const editedDraft = await manager.update(rerenderDraft.id, {
+    title: "Festival Prisma revisita su primer concierto de Mendoza",
+    summary: "El ciclo recuerda la presentación que dio origen a la residencia.",
+    body: "El equipo de Festival Prisma comparte el registro de su primera noche en el Teatro Central.",
+    instagramCopy: "Un repaso por el concierto inaugural de Festival Prisma en Mendoza.",
+  });
+  const rerendered = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
+    editedDraft.updatedAt,
+  );
+  assert.equal(rerendered.id, rerenderDraft.id);
+  assert.equal(rerendered.status, "draft");
+  assert.equal(rerendered.editorialAiReview, undefined);
+  assert.notEqual(publicationRevisionFor(rerendered), firstPreviewRevision);
+  assert.equal((await manager.store.list()).length, normalInitialCount + 1);
+  const rerenderRevision = publicationRevisionFor(rerendered)!;
+  const currentQueueAfterRerender = (await manager.listDailyEditorialReviewQueue()).find(
+    (entry) => entry.id === rerenderDraft.id,
+  );
+  assert.ok(currentQueueAfterRerender);
+  assert.equal(currentQueueAfterRerender.revision, rerenderRevision);
+  const replayedRerender = await manager.prepareExistingInstagramDraft(
+    rerenderDraft.id,
+    template,
+    { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
+    editedDraft.updatedAt,
+  );
+  assert.equal(replayedRerender.updatedAt, rerendered.updatedAt);
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        rerenderDraft.id,
+        template,
+        { headline: "Contenido diferente", body: "Otra decisión para la misma clave." },
+        editedDraft.updatedAt,
+      ),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        rerenderDraft.id,
+        template,
+        { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
+        normalDraft.updatedAt,
+      ),
+    (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
+  );
+  await reviewRights(rerenderDraft.id, "Festival Prisma");
+  const rightsCurrentRevision = publicationRevisionFor(await manager.required(rerenderDraft.id))!;
+  const acceptedRerender = await manager.reviewDailyEditorialCandidate({
+    id: rerenderDraft.id,
+    expectedRevision: rightsCurrentRevision,
+    decision: "accepted",
+    reason: "La foto y el texto corresponden al contexto retrospectivo.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:accept-preview-two",
+  });
+  assert.equal(acceptedRerender.status, "approved");
+  assert.equal(acceptedRerender.editorialAiReview?.revision, rightsCurrentRevision);
+  assert.equal(publishCalls, 0);
   const admittedNormal = await manager.admitExistingDraftToEditorialReview({
     id: normalDraft.id,
     day: "2030-04-01",

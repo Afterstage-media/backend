@@ -174,6 +174,8 @@ export type ContentStatus = (typeof contentStatuses)[number];
 export type Channel = (typeof channels)[number];
 
 export type ContentItem = ContentInput & {
+  socialRenderExpectedUpdatedAt?: string;
+  socialRenderSourceFingerprint?: string;
   id: string;
   slug: string;
   createdAt: string;

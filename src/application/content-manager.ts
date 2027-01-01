@@ -147,6 +147,20 @@ const markPhotoRightsPending = (asset: ContentItem["assets"][number]) =>
     ? { ...asset, photoRights: { ...asset.photoRights, review: { status: "pending" as const } } }
     : asset;
 
+const instagramDraftSourceFingerprint = (item: ContentItem) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify({
+        title: item.title,
+        summary: item.summary,
+        body: item.body,
+        instagramCopy: item.instagramCopy,
+        tags: item.tags,
+        source: item.source,
+      }),
+    )
+    .digest("hex");
+
 export class ContentManager {
   private readonly openverse = new OpenverseClient();
   constructor(
@@ -1591,12 +1605,16 @@ export class ContentManager {
   ): Promise<ContentItem> {
     const current = await this.required(id);
     if (current.socialRenderedAt) {
-      if (
+      const exactReplay =
         current.socialTemplateId === template.id &&
-        JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data)
-      )
-        return current;
-      throw new EditorialReviewError("conflict");
+        JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data) &&
+        current.socialRenderExpectedUpdatedAt === expectedUpdatedAt;
+      if (exactReplay) return current;
+      if (current.socialRenderSourceFingerprint === instagramDraftSourceFingerprint(current)) {
+        throw new EditorialReviewError(
+          expectedUpdatedAt === current.socialRenderExpectedUpdatedAt ? "conflict" : "stale_revision",
+        );
+      }
     }
     if (
       current.status !== "draft" ||
@@ -1670,7 +1688,9 @@ export class ContentManager {
     const latest = await this.required(id);
     if (latest.updatedAt !== expectedUpdatedAt || latest.status !== "draft") {
       if (this.mediaStorage?.configured)
-        await this.mediaStorage.syncContentAssets(id, latest.assets).catch(() => undefined);
+        await this.mediaStorage
+          .syncContentAssets(id, [...latest.assets, ...(latest.socialSlides ?? []).map((slide) => slide.source)])
+          .catch(() => undefined);
       else await this.media.remove(assets).catch(() => undefined);
       throw new EditorialReviewError("stale_revision");
     }
@@ -1681,15 +1701,35 @@ export class ContentManager {
         type: template.outputType,
         assets,
         socialSlides,
+        editorialAiReview: undefined,
         socialTemplateId: template.id,
         socialTemplateVersion: template.templateVersion,
         socialTemplateData: data,
         socialRenderedAt: new Date().toISOString(),
+        socialRenderExpectedUpdatedAt: expectedUpdatedAt,
+        socialRenderSourceFingerprint: instagramDraftSourceFingerprint(current),
         visualSource: "photograph",
       },
       expectedUpdatedAt,
     );
-    if (!updated) throw new EditorialReviewError("stale_revision");
+    if (!updated) {
+      const latest = await this.required(id);
+      if (this.mediaStorage?.configured) {
+        await Promise.all(
+          assets
+            .map((asset) => asset.mediaAssetId || asset.id)
+            .filter(Boolean)
+            .map((assetId) => this.mediaStorage!.removeAsset(assetId).catch(() => undefined)),
+        );
+        await this.mediaStorage.syncContentAssets(id, [
+          ...latest.assets,
+          ...(latest.socialSlides ?? []).map((slide) => slide.source),
+        ]);
+      } else {
+        await this.media.remove(assets);
+      }
+      throw new EditorialReviewError("stale_revision");
+    }
     if (this.mediaStorage?.configured)
       await this.mediaStorage.syncContentAssets(id, [...updated.assets, ...socialSlides.map((slide) => slide.source)]);
     return updated;
