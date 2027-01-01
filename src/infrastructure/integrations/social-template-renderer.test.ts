@@ -83,7 +83,7 @@ test("ajusta por ancho medido el titular largo y conserva palabras extensas y ac
   const layout = await fitTextToBox(headline, 920, 542, 76, 48);
   assert.ok(layout.lines.length <= layout.maxLines);
   assert.ok(layout.widths.every((width) => width <= 920));
-  assert.equal(layout.lines.join("").replace(/\\s/g, ""), headline.replace(/\\s/g, ""));
+  assert.equal(layout.lines.join("").replace(/\s/g, ""), headline.replace(/\s/g, ""));
   const template = {
     slug: "noticia-musical",
     canvas: { width: 1080, height: 1350 },
