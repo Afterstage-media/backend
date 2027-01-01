@@ -125,7 +125,7 @@ import {
   type UserDirectory,
 } from "../http/security.js";
 import { log } from "../http/logger.js";
-import { canUseTool, toolScopes } from "./policy.js";
+import { canUseScope, canUseTool, toolScopes, type McpScope } from "./policy.js";
 import type { Role, Permission } from "../http/security.js";
 import type { AiNewsManager } from "../../application/ai-news-manager.js";
 import { splitEditorialAutomationRuns } from "../../application/editorial-scheduler.js";
@@ -135,19 +135,27 @@ import type { MediaAssetService } from "../../infrastructure/integrations/media-
 type McpExtra = { authInfo?: { scopes: string[]; extra?: Record<string, unknown> } };
 
 const authFromExtra = (extra: McpExtra, scope: McpScope, allowedRoles?: readonly string[]) => {
-  if (!extra.authInfo?.scopes.includes(scope)) throw new Error(`Se requiere el scope ${scope}`);
+  const scopes = extra.authInfo?.scopes ?? [];
+  const roles = Array.isArray(extra.authInfo?.extra?.roles)
+    ? extra.authInfo.extra.roles.filter((role): role is Role => typeof role === "string")
+    : [];
+  const permissions = Array.isArray(extra.authInfo?.extra?.permissions)
+    ? extra.authInfo.extra.permissions.filter((permission): permission is Permission => typeof permission === "string")
+    : [];
+  if (
+    (!scopes.includes(scope) && !scopes.includes("capabilities:role-derived")) ||
+    !canUseScope({ roles, permissions }, scope)
+  )
+    throw new Error(`Se requiere acceso vigente a ${scope}`);
   const userId = typeof extra.authInfo.extra?.userId === "string" ? extra.authInfo.extra.userId : "";
   if (!userId) throw new Error("La identidad del usuario no está disponible");
-  const roles = Array.isArray(extra.authInfo.extra?.roles)
-    ? extra.authInfo.extra.roles.filter((role): role is string => typeof role === "string")
-    : [];
   if (allowedRoles && !allowedRoles.some((role) => roles.includes(role))) {
     throw new Error("Tu usuario no tiene permiso para consultar este módulo");
   }
   return {
     userId,
     roles,
-    permissions: Array.isArray(extra.authInfo.extra?.permissions) ? extra.authInfo.extra.permissions : [],
+    permissions,
   };
 };
 
@@ -673,7 +681,7 @@ export const createRemoteMcpServer = (
         configuration: z.object({ status: z.enum(["unknown"]), source: z.string(), note: z.string() }),
       }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -773,7 +781,7 @@ export const createRemoteMcpServer = (
         "Devuelve identidad, scopes consentidos, política de grant y nombres de herramientas que esta sesión autenticada expone ahora. No devuelve tokens ni IDs de credenciales. Si una herramienta aparece aquí pero no en el cliente, el catálogo visible del cliente puede estar desactualizado.",
       inputSchema: {},
       outputSchema: profileOutputSchema,
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       const profile = authFromExtra(extra, "notes:read");
@@ -831,7 +839,7 @@ export const createRemoteMcpServer = (
         title: "Configurar fuente de un pilar editorial",
         description: "Guarda o actualiza un feed RSS público por pilar. No importa contenido privado ni publica.",
         inputSchema: { feed: z.unknown() },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ feed }, extra) => {
         authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -847,7 +855,7 @@ export const createRemoteMcpServer = (
         description:
           "Lee feeds públicos configurados y persiste candidatos con fuentes y estado de evidencia/visual para revisión independiente. Nunca publica.",
         inputSchema: {},
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async (_input, extra) => {
         authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -861,7 +869,7 @@ export const createRemoteMcpServer = (
         description:
           "Agrega al banco un tema no dependiente de fecha después de aportar fuentes fiables, hechos verificados, fecha de revalidación y revisión de procedencia/crédito/correspondencia visual. No crea borradores ni publica.",
         inputSchema: { candidate: z.unknown() },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ candidate }, extra) => {
         authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -875,7 +883,7 @@ export const createRemoteMcpServer = (
         description:
           "Muestra candidatos persistidos junto a fuentes, hechos declarados y evidencia visual; Dot/GPT debe revisar independientemente antes de redactar.",
         inputSchema: { limit: z.number().int().min(1).max(100).default(30) },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ limit }, extra) => {
         authFromExtra(extra, "notes:read", readNotesRoles);
@@ -890,7 +898,7 @@ export const createRemoteMcpServer = (
       description:
         "Devuelve la pauta data-driven de pilares, formatos, fuentes y criterios de selección de Afterstage. Separa familias editoriales de guías de publicación y estilos visuales.",
       inputSchema: {},
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -904,7 +912,7 @@ export const createRemoteMcpServer = (
       description:
         "Evalúa candidatos con datos y fuentes aportados; devuelve elegibilidad y prioridad dinámica. No crea borradores ni publica. Cada candidato requiere fuente primaria, hechos verificados y procedencia visual cuando corresponde.",
       inputSchema: { candidates: z.array(z.unknown()).max(100) },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ candidates }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -923,7 +931,7 @@ export const createRemoteMcpServer = (
         limit: z.number().int().min(1).max(10).default(10),
       },
       outputSchema: aiNewsWeeklyOutputSchema,
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, days, limit }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -938,7 +946,7 @@ export const createRemoteMcpServer = (
       description:
         "Muestra la pauta y la última corrida. El feed diario se publica automáticamente con un original elegible; la historia queda como borrador.",
       inputSchema: {},
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -974,7 +982,7 @@ export const createRemoteMcpServer = (
         itemIds: z.array(z.string().uuid()).min(1).max(10),
         instructions: z.string().max(3000).optional(),
       },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, itemIds, instructions }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1021,7 +1029,7 @@ export const createRemoteMcpServer = (
           reused: z.boolean().optional(),
         }),
         annotations: { destructiveHint: false, idempotentHint: true },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ contentId, contentType, size, idempotencyKey }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1060,7 +1068,7 @@ export const createRemoteMcpServer = (
           ),
         }),
         annotations: { destructiveHint: false, idempotentHint: true },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ assetId }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1084,7 +1092,7 @@ export const createRemoteMcpServer = (
           expiresAt: z.number(),
         }),
         annotations: { destructiveHint: false, idempotentHint: true },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ assetId, partNumber, sha256 }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1109,7 +1117,7 @@ export const createRemoteMcpServer = (
           credit: z.string(),
         }),
         annotations: { destructiveHint: false, idempotentHint: true },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ assetId }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1125,7 +1133,7 @@ export const createRemoteMcpServer = (
         inputSchema: { assetId: z.string().uuid() },
         outputSchema: z.object({ aborted: z.literal(true) }),
         annotations: { destructiveHint: true, idempotentHint: true },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
       },
       async ({ assetId }, extra) => {
         const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1160,7 +1168,7 @@ export const createRemoteMcpServer = (
         reused: z.boolean(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, itemIds, instructions, dailyDelivery }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1313,7 +1321,7 @@ export const createRemoteMcpServer = (
       title: "Listar fuentes de novedades",
       inputSchema: {},
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1328,7 +1336,7 @@ export const createRemoteMcpServer = (
       description:
         "Configura una fuente HTTPS pública RSS/Atom o HTML. Los feeds se extraen automáticamente; HTML permite patrones opcionales.",
       inputSchema: sourceInputSchema,
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1341,7 +1349,7 @@ export const createRemoteMcpServer = (
     {
       title: "Eliminar fuente de novedades",
       inputSchema: { id: z.string().uuid() },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1354,7 +1362,7 @@ export const createRemoteMcpServer = (
     {
       title: "Scrapear novedades musicales",
       inputSchema: { sourceId: z.string().uuid().optional() },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ sourceId }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1369,7 +1377,7 @@ export const createRemoteMcpServer = (
       inputSchema: { topic: z.string().max(80).optional(), limit: z.number().int().min(1).max(200).optional() },
       outputSchema: z.object({ items: z.array(aiNewsItemOutputSchema) }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ topic, limit }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1382,7 +1390,7 @@ export const createRemoteMcpServer = (
     {
       title: "Analizar novedades con Gemini",
       inputSchema: { topic: z.string().min(1).max(80), itemIds: z.array(z.string().uuid()).max(100).optional() },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ topic, itemIds }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1399,7 +1407,7 @@ export const createRemoteMcpServer = (
         format: z.enum(["post", "stories", "both"]).optional(),
         instructions: z.string().max(3000).optional(),
       },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ analysis, format, instructions }, extra) => {
       authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1419,7 +1427,7 @@ export const createRemoteMcpServer = (
       inputSchema: { limit: z.number().int().min(1).max(100).default(25) },
       outputSchema: instagramItemsOutput,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ limit }, extra) => {
       requireInstagramAdmin(extra, "notes:read");
@@ -1438,7 +1446,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: instagramItemsOutput,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ conversationId, limit }, extra) => {
       requireInstagramAdmin(extra, "notes:read");
@@ -1459,7 +1467,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ recipientId: z.string(), messageId: z.unknown().nullable() }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ recipientId, message, idempotencyKey }, extra) => {
       const actor = requireInstagramAdmin(extra, "notes:write");
@@ -1484,7 +1492,7 @@ export const createRemoteMcpServer = (
       inputSchema: { mediaId: z.string().trim().min(1).max(180), limit: z.number().int().min(1).max(100).default(100) },
       outputSchema: instagramItemsOutput,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ mediaId, limit }, extra) => {
       requireInstagramAdmin(extra, "notes:read");
@@ -1505,7 +1513,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ commentId: z.string(), replyId: z.unknown().nullable() }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ commentId, message, idempotencyKey }, extra) => {
       const actor = requireInstagramAdmin(extra, "notes:write");
@@ -1529,7 +1537,7 @@ export const createRemoteMcpServer = (
       description: "Marca con Me gusta un comentario de la cuenta profesional conectada.",
       inputSchema: { commentId: z.string().trim().min(1).max(180) },
       outputSchema: z.object({ commentId: z.string(), liked: z.boolean() }),
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ commentId }, extra) => {
       requireInstagramAdmin(extra, "notes:write");
@@ -1549,7 +1557,7 @@ export const createRemoteMcpServer = (
         ),
       }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       requireInstagramAdmin(extra, "notes:read");
@@ -1569,7 +1577,7 @@ export const createRemoteMcpServer = (
         createdBy: z.string(),
         updatedAt: z.string(),
       }),
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ username }, extra) => {
       const actor = requireInstagramAdmin(extra, "notes:write");
@@ -1584,7 +1592,7 @@ export const createRemoteMcpServer = (
       description: "Quita un @usuario de la lista autorizada para aceptación automática.",
       inputSchema: { username: z.string().trim().min(1).max(100) },
       outputSchema: z.object({ username: z.string(), removed: z.boolean() }),
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ username }, extra) => {
       requireInstagramAdmin(extra, "notes:write");
@@ -1623,7 +1631,7 @@ export const createRemoteMcpServer = (
       inputSchema: { authorId: z.string().trim().min(1).max(180).optional() },
       outputSchema: editorialVoiceOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["voice:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["voice:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ authorId }, extra) => {
       const actor = authFromExtra(extra, "voice:read", readEditorialVoiceRoles);
@@ -1644,7 +1652,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: editorialVoiceOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["voice:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["voice:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ authorId, guide, examples }, extra) => {
       const actor = authFromExtra(extra, "voice:write", writeEditorialVoiceRoles);
@@ -1662,7 +1670,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().trim().min(1).max(180) },
       outputSchema: noteOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1683,7 +1691,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: notesOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, status, limit }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1704,7 +1712,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: notesOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, limit }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1726,7 +1734,7 @@ export const createRemoteMcpServer = (
         limit: z.number(),
       }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ limit, type }, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -1753,7 +1761,7 @@ export const createRemoteMcpServer = (
         socialRenderedAt: z.string().nullable().optional(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, templateId, data, expectedUpdatedAt }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1778,7 +1786,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, day, dayType, expectedUpdatedAt }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -1818,7 +1826,7 @@ export const createRemoteMcpServer = (
         draftStatus: z.string(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (
       {
@@ -1893,7 +1901,7 @@ export const createRemoteMcpServer = (
         reviewedAt: z.string().datetime(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, expectedRevision, decision, reason, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -2034,7 +2042,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: agendaOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, status, from, to, limit }, extra) => {
       authFromExtra(extra, "agenda:read", readAgendaRoles);
@@ -2142,7 +2150,7 @@ export const createRemoteMcpServer = (
         limit: z.number().int().min(1).max(30).default(12),
       },
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ zone, days, limit }, extra) => {
       authFromExtra(extra, "agenda:read", readWeeklyAgendaRoles);
@@ -2168,7 +2176,7 @@ export const createRemoteMcpServer = (
       inputSchema: { ...mcpCreateEventSchema.shape, idempotencyKey: idempotencyKeySchema.optional() },
       outputSchema: eventOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2218,7 +2226,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: accreditationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ action, id, idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2276,7 +2284,7 @@ export const createRemoteMcpServer = (
         to: z.string().email(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2292,7 +2300,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid(), ...eventSchema.partial().shape },
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2311,7 +2319,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid() },
       outputSchema: pressRemovalOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2327,7 +2335,7 @@ export const createRemoteMcpServer = (
       inputSchema: contactSchema.shape,
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2343,7 +2351,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid(), ...contactSchema.partial().shape },
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2362,7 +2370,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid() },
       outputSchema: pressRemovalOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2378,7 +2386,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid() },
       outputSchema: pressRemovalOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2394,7 +2402,7 @@ export const createRemoteMcpServer = (
       inputSchema: coverageSchema.shape,
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2410,7 +2418,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid(), ...coverageSchema.partial().shape },
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2429,7 +2437,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid() },
       outputSchema: pressRemovalOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2446,7 +2454,7 @@ export const createRemoteMcpServer = (
       inputSchema: { dryRun: z.boolean().default(true) },
       outputSchema: z.object({ results: z.array(z.unknown()) }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ dryRun }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2462,7 +2470,7 @@ export const createRemoteMcpServer = (
       inputSchema: replacementSearchSchema.shape,
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2478,7 +2486,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid(), ...replacementSearchSchema.partial().shape },
       outputSchema: pressRecordOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2497,7 +2505,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid() },
       outputSchema: pressRemovalOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2513,7 +2521,7 @@ export const createRemoteMcpServer = (
       inputSchema: { searchId: z.string().uuid() },
       outputSchema: z.object({ applications: z.array(z.unknown()) }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["replacements:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["replacements:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ searchId }, extra) => {
       authFromExtra(extra, "replacements:read", readReplacementsRoles);
@@ -2534,7 +2542,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ applicationId: z.string(), searchId: z.string(), notification: z.unknown() }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, dryRun, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2563,7 +2571,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: mediaKitSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "agenda:read", readAgendaRoles);
@@ -2579,7 +2587,7 @@ export const createRemoteMcpServer = (
       inputSchema: mediaKitSchema.partial().shape,
       outputSchema: mediaKitSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["agenda:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "agenda:write", ["admin", "press"]);
@@ -2605,7 +2613,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: directoryOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, kind, city, status, includeContacts, location, limit }, extra) => {
       const actor = authFromExtra(extra, "directory:read", readDirectoryRoles);
@@ -2635,7 +2643,7 @@ export const createRemoteMcpServer = (
       inputSchema: { ...directoryInputSchema.shape, idempotencyKey: idempotencyKeySchema.optional() },
       outputSchema: z.object({ id: z.string() }).passthrough(),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "directory:write", writeDirectoryRoles);
@@ -2671,7 +2679,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().uuid(), ...directoryPatchSchema.shape },
       outputSchema: z.object({ id: z.string() }).passthrough(),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["directory:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...input }, extra) => {
       const actor = authFromExtra(extra, "directory:write", writeDirectoryRoles);
@@ -2696,7 +2704,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: replacementsOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["replacements:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["replacements:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ status, profile, city, from, to, includeApplications, limit }, extra) => {
       authFromExtra(extra, "replacements:read", readReplacementsRoles);
@@ -2753,7 +2761,7 @@ export const createRemoteMcpServer = (
         report: z.object({ id: z.string(), status: z.literal("OPEN"), createdAt: z.string() }).passthrough(),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       const actor = authFromExtra(extra, "bug_reports:write", [
@@ -2781,7 +2789,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ reports: z.array(z.unknown()) }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ status, limit }, extra) => {
       const actor = authFromExtra(extra, "bug_reports:read", [
@@ -2809,7 +2817,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ reports: z.array(z.unknown()) }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ status, limit }, extra) => {
       authFromExtra(extra, "bug_reports:admin", ["admin"]);
@@ -2826,7 +2834,7 @@ export const createRemoteMcpServer = (
       inputSchema: { reportId: z.string().uuid() },
       outputSchema: z.object({ report: z.unknown().nullable() }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["bug_reports:admin"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ reportId }, extra) => {
       authFromExtra(extra, "bug_reports:admin", ["admin"]);
@@ -2871,7 +2879,7 @@ export const createRemoteMcpServer = (
         })
         .passthrough(),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -2893,7 +2901,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, scheduledAt, editorialReason }, extra) => {
       const actor = authFromExtra(extra, "instagram:publish", ["admin", "editor", "social"]);
@@ -2917,7 +2925,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, confirmExtraPublication, extraReason }, extra) => {
       if (Boolean(confirmExtraPublication) !== Boolean(extraReason))
@@ -2941,7 +2949,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:publish"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "instagram:publish", ["admin", "editor", "social"]);
@@ -2968,7 +2976,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, images }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -2993,7 +3001,7 @@ export const createRemoteMcpServer = (
         reason: z.string().optional(),
       }),
       annotations: { destructiveHint: true, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, reason }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
@@ -3023,7 +3031,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().trim().min(1).max(180), reason: z.string().trim().min(5).max(500) },
       outputSchema: noteOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, reason }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
@@ -3053,7 +3061,7 @@ export const createRemoteMcpServer = (
         reason: z.string().optional(),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["instagram:delete"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       const actor = authFromExtra(extra, "instagram:delete");
@@ -3084,7 +3092,7 @@ export const createRemoteMcpServer = (
       inputSchema: { ...instagramCarouselInputSchema.shape, idempotencyKey: idempotencyKeySchema },
       outputSchema: carouselOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3139,7 +3147,7 @@ export const createRemoteMcpServer = (
         ),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ query, limit }, extra) => {
       const actor = authFromExtra(extra, "notes:read", readNotesRoles);
@@ -3163,7 +3171,7 @@ export const createRemoteMcpServer = (
       inputSchema: instagramEditorialGraphicInputSchema.shape,
       outputSchema: carouselOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, slides, templateId, ...copy }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3215,7 +3223,7 @@ export const createRemoteMcpServer = (
         draftStatus: z.string(),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (
       { publicationId, slide, decision, relevanceNotes, isAuthenticPhotoVerified, contextVerified, isLicenseVerified },
@@ -3258,7 +3266,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: standardsOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -3279,7 +3287,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: standardsOutputSchema,
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ standards, expectedRevision }, extra) => {
       const actor = authFromExtra(extra, "notes:write", ["admin", "editor"]);
@@ -3297,7 +3305,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: socialTemplatesOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -3350,7 +3358,7 @@ export const createRemoteMcpServer = (
       inputSchema: { ...instagramSocialPublicationInputShape, idempotencyKey: idempotencyKeySchema },
       outputSchema: carouselOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3382,7 +3390,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: socialSeriesOutputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "notes:read", readNotesRoles);
@@ -3412,7 +3420,7 @@ export const createRemoteMcpServer = (
       inputSchema: socialSeriesInputShape,
       outputSchema: socialSeriesMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3444,7 +3452,7 @@ export const createRemoteMcpServer = (
       inputSchema: socialSeriesInputShape,
       outputSchema: socialSeriesMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3490,7 +3498,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: seriesDraftOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ idempotencyKey, ...input }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3543,7 +3551,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: carouselOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ publicationId, slide, image }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3569,7 +3577,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: carouselOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ publicationId, assetIds }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3590,7 +3598,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3612,7 +3620,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, ...patch }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3649,7 +3657,7 @@ export const createRemoteMcpServer = (
         recoveryCode: z.literal("legacy_rendered_story_media_filter"),
       }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, expectedRevision, reason, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3688,7 +3696,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: noteMutationOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, status }, extra) => {
       const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
@@ -3706,7 +3714,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: mailRoutesOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "mail:read", readMailRoles);
@@ -3724,7 +3732,7 @@ export const createRemoteMcpServer = (
       inputSchema: {},
       outputSchema: mailBlacklistOutputSchema,
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (_input, extra) => {
       authFromExtra(extra, "mail:read", readMailRoles);
@@ -3742,7 +3750,7 @@ export const createRemoteMcpServer = (
       inputSchema: { entries: z.array(z.string()).max(200) },
       outputSchema: mailBlacklistOutputSchema,
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ entries }, extra) => {
       authFromExtra(extra, "mail:write", writeMailRoles);
@@ -3763,7 +3771,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ conversations: z.array(mailThreadSummaryOutputSchema) }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ mailbox, limit }, extra) => {
       authFromExtra(extra, "mail:read", readMailRoles);
@@ -3784,7 +3792,7 @@ export const createRemoteMcpServer = (
       inputSchema: { id: z.string().trim().min(1).max(180) },
       outputSchema: z.object({ conversation: mailThreadOutputSchema }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id }, extra) => {
       authFromExtra(extra, "mail:read", readMailRoles);
@@ -3808,7 +3816,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ message: mailMessageOutputSchema }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:reply"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:reply"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ id, text, html, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "mail:reply", replyMailRoles);
@@ -3847,7 +3855,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ route: mailRouteOutputSchema }),
       annotations: { destructiveHint: false, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async (input, extra) => {
       authFromExtra(extra, "mail:write", writeMailRoles);
@@ -3870,7 +3878,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ route: mailRouteOutputSchema }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ address, ...patch }, extra) => {
       authFromExtra(extra, "mail:write", writeMailRoles);
@@ -3892,7 +3900,7 @@ export const createRemoteMcpServer = (
       inputSchema: { address: z.string().trim().email().max(180) },
       outputSchema: z.object({ address: z.string(), deleted: z.literal(true) }),
       annotations: { destructiveHint: true, idempotentHint: false },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mail:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ address }, extra) => {
       authFromExtra(extra, "mail:write", writeMailRoles);
@@ -3911,7 +3919,7 @@ export const createRemoteMcpServer = (
       inputSchema: { includePersonalData: z.boolean().default(false) },
       outputSchema: z.object({ snapshot: z.unknown() }),
       annotations: { readOnlyHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["platform:read"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["platform:read"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ includePersonalData }, extra) => {
       const actor = authFromExtra(extra, "platform:read", ["admin", "editor", "press", "community", "auditor"]);
@@ -4031,7 +4039,7 @@ export const createRemoteMcpServer = (
       },
       outputSchema: z.object({ item: z.unknown() }),
       annotations: { destructiveHint: false, idempotentHint: true },
-      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["platform:write"] }] },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["platform:write"] }, { type: "oauth2", scopes: ["capabilities:role-derived"] }] },
     },
     async ({ action, resourceId, data, idempotencyKey }, extra) => {
       const actor = authFromExtra(extra, "platform:write");
