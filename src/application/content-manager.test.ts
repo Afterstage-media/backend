@@ -1857,6 +1857,13 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
     tags: ["música", "festivals"],
     idempotencyKey: "daily-news-story:2026-12-30:slot-2",
   });
+  const admittedStory = await manager.admitExistingDraftToEditorialReview({
+    id: story.id,
+    day: "2026-12-30",
+    dayType: "normal",
+    expectedUpdatedAt: story.updatedAt,
+  });
+  assert.equal(admittedStory.idempotencyKey, "daily-news-story:2026-12-30:slot-2");
   const storyQueue = await manager.listDailyEditorialReviewQueue(50, "story");
   assert.ok(storyQueue.some((candidate) => candidate.id === story.id));
   assert.equal(
@@ -1882,6 +1889,43 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
     (await manager.publishDailyEditorialStory(story.id, "2026-12-30")).remoteIds.instagram,
     "fixture-story-slot-2",
   );
+  assert.equal(publications, 1);
+
+  const concurrentStories = await Promise.all(
+    ["San Juan", "La Plata"].map((city, index) =>
+      manager.prepareEditorialStoryDraft(template, {
+        title: `Festival suma fecha en ${city}`,
+        summary: `La programación confirmó una segunda jornada en ${city}.`,
+        headline: `Nueva fecha en ${city}`,
+        body: `La programación confirmó una segunda jornada en ${city} · Fuente: Prensa`,
+        instagramCopy: `El festival confirmó una segunda jornada en ${city}.`,
+        source: `https://press.example/festival-${index}`,
+        sourceLabel: "Prensa",
+        tags: ["música", city],
+        idempotencyKey: `daily-news-story:2026-12-30:story-review-${index === 0 ? "a" : "b"}12345678901`,
+      }),
+    ),
+  );
+  const concurrentReviews = await Promise.all(
+    concurrentStories.map(async (candidate, index) => {
+      const revision = publicationRevisionFor(candidate);
+      assert.ok(revision);
+      try {
+        return await manager.reviewDailyEditorialCandidate({
+          id: candidate.id,
+          expectedRevision: revision,
+          decision: "accepted",
+          reason: "Fuente y pertinencia verificadas para la audiencia.",
+          reviewerId: "dot-reviewer",
+          idempotencyKey: `review:story:concurrent:${index}`,
+        });
+      } catch (error) {
+        assert.ok(error instanceof EditorialReviewError && error.reason === "conflict");
+        return undefined;
+      }
+    }),
+  );
+  assert.equal(concurrentReviews.filter(Boolean).length, 1);
   assert.equal(publications, 1);
 });
 
@@ -2287,7 +2331,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
         id: normalDraft.id,
         day: "2030-04-01",
         dayType: "normal",
-        expectedUpdatedAt: normalPreview.updatedAt,
+        expectedUpdatedAt: admittedNormal.updatedAt,
       })
     ).id,
     normalDraft.id,

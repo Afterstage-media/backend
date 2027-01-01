@@ -14,6 +14,7 @@ export type DailyEditorialReviewCandidate = {
   revision?: string;
   currentReview?: { decision: "accepted" | "rejected"; revision: string; isCurrent: boolean } | null;
 };
+import { dailyEditorialStoryLaneFor } from "./editorial-lanes.js";
 
 /** Request one bounded replacement only after every current-day candidate was rejected. */
 export const rejectedDailyEditorialFallback = (
@@ -27,14 +28,15 @@ export const rejectedDailyEditorialFallback = (
     const key = candidate.idempotencyKey ?? "";
     if (type === "feed")
       return candidate.type !== "story" && (key === `weekly-news:${day}` || key.startsWith(`weekly-news:${day}:feed-`));
-    return candidate.type === "story" && new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(key);
+    return candidate.type === "story" && dailyEditorialStoryLaneFor(candidate) === `daily-news-story:${day}`;
   });
   if (!dailyCandidates.length) return undefined;
 
   const fallbackAlreadyUsed = dailyCandidates.some((candidate) =>
     type === "feed"
       ? (candidate.idempotencyKey ?? "").startsWith(`weekly-news:${day}:feed-review-`)
-      : candidate.idempotencyKey === `daily-news-story:${day}:slot-3`,
+      : candidate.idempotencyKey === `daily-news-story:${day}:slot-3` ||
+        (candidate.idempotencyKey ?? "").startsWith(`daily-news-story:${day}:story-review-`),
   );
   if (fallbackAlreadyUsed) return undefined;
 

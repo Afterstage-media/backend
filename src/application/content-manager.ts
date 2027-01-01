@@ -43,6 +43,7 @@ import { MediaAssetService } from "../infrastructure/integrations/media-storage.
 import { SocialTemplateRenderer } from "../infrastructure/integrations/social-template-renderer.js";
 import { OpenverseClient } from "../infrastructure/integrations/openverse.js";
 import { publicationRevisionFor } from "../domain/content/publication-events.js";
+import { dailyEditorialStoryLaneFor, isNativeEditorialItem } from "./editorial-lanes.js";
 
 export class InstagramDailyQuotaError extends Error {
   constructor() {
@@ -474,10 +475,7 @@ export class ContentManager {
     const items = await this.store.list();
     if (items.some((item) => item.idempotencyKey === `daily-news-story:${day}:teaser`)) return;
     const dailyStoryCount = items.filter(
-      (item) =>
-        item.type === "story" &&
-        (item.idempotencyKey ?? "").startsWith(`daily-news-story:${day}`) &&
-        /^daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?$/.test(item.idempotencyKey ?? ""),
+      (item) => dailyEditorialStoryLaneFor(item) === `daily-news-story:${day}`,
     ).length;
     if (dailyStoryCount >= 2) return;
     const feed = items.find(
@@ -1766,18 +1764,21 @@ export class ContentManager {
       throw new Error("La fecha de revisión debe usar YYYY-MM-DD con una fecha válida");
     const current = await this.required(input.id);
     const hash = createHash("sha256").update(current.id).digest("hex").slice(0, 12);
-    const key =
-      input.dayType === "normal"
+    const isStory = current.type === "story";
+    const key = isStory
+      ? current.idempotencyKey
+      : input.dayType === "normal"
         ? `weekly-news:${input.day}:feed-review-${hash}`
         : `editorial-extra:${input.day}:feed-${hash}`;
     if (current.editorialLaneKey === key || (!current.editorialLaneKey && current.idempotencyKey === key))
-      return current;
-    if (current.editorialLaneKey || isNativeEditorialKey(current.idempotencyKey))
+      if (current.type !== "story") return current;
+    if (!isStory && (current.editorialLaneKey || isNativeEditorialKey(current.idempotencyKey)))
       throw new EditorialReviewError("conflict");
     if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
       current.status !== "draft" ||
-      current.type === "story" ||
+      (isStory &&
+        (input.dayType !== "normal" || dailyEditorialStoryLaneFor(current) !== `daily-news-story:${input.day}`)) ||
       current.channels.length !== 1 ||
       current.channels[0] !== "instagram" ||
       !current.socialRenderedAt ||
@@ -1787,6 +1788,8 @@ export class ContentManager {
       current.publishedMediaId
     )
       throw new EditorialReviewError("not_reviewable");
+    if (current.idempotencyKey === key && (!current.editorialLaneKey || dailyEditorialStoryLaneFor(current)))
+      return current;
     const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicates.length) throw new DuplicateContentError(duplicates);
     if (input.dayType === "normal") {
@@ -2108,8 +2111,11 @@ export class ContentManager {
   }
 
   private isDailyEditorialCandidate(item: ContentItem) {
-    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
-      editorialLaneKeyFor(item) ?? "",
+    return (
+      isNativeEditorialItem(item) ||
+      /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
+        editorialLaneKeyFor(item) ?? "",
+      )
     );
   }
 
@@ -2180,6 +2186,29 @@ export class ContentManager {
     if (input.expectedRevision !== publicationRevisionFor(current)) throw new EditorialReviewError("stale_revision");
     if (input.decision === "accepted" && !instagramPhotoRightsReadiness(current).ready)
       throw new EditorialReviewError("photo_rights_pending");
+    let dailyStoryLaneKeys: string[] | undefined;
+    const storyDay = dailyEditorialStoryLaneFor(current);
+    if (input.decision === "accepted" && current.type === "story" && storyDay) {
+      const otherDailyStories = (await this.store.list()).filter((item) => {
+        if (item.id === current.id || dailyEditorialStoryLaneFor(item) !== storyDay) return false;
+        return (
+          item.idempotencyKey?.endsWith(":teaser") ||
+          item.status === "published" ||
+          this.hasAcceptedEditorialReview(item)
+        );
+      });
+      if (otherDailyStories.length >= 2) throw new EditorialReviewError("conflict");
+      const occupiedSlots = new Set(
+        otherDailyStories
+          .map((item) => item.editorialLaneKey?.match(/:accepted-slot-([12])$/)?.[1])
+          .filter((slot): slot is string => Boolean(slot)),
+      );
+      const availableSlots = ["1", "2"].filter((slot) => !occupiedSlots.has(slot));
+      dailyStoryLaneKeys = availableSlots
+        .slice(0, 2 - otherDailyStories.length)
+        .map((slot) => `${storyDay}:accepted-slot-${slot}`);
+      if (!dailyStoryLaneKeys.length) throw new EditorialReviewError("conflict");
+    }
     const result = await this.store.recordEditorialAiReview({
       id: input.id,
       expectedRevision: input.expectedRevision,
@@ -2188,6 +2217,7 @@ export class ContentManager {
       reviewerId: input.reviewerId,
       idempotencyKey,
       reviewedAt: new Date().toISOString(),
+      ...(dailyStoryLaneKeys ? { dailyStoryLaneKeys } : {}),
     });
     if (result.status === "stale") throw new EditorialReviewError("stale_revision");
     if (result.status === "conflict" || !result.item) throw new EditorialReviewError("conflict");
@@ -2197,7 +2227,7 @@ export class ContentManager {
   async publishDailyEditorialStory(id: string, day: string): Promise<ContentItem> {
     let item = await this.required(id);
     if (
-      !new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(item.idempotencyKey ?? "") ||
+      dailyEditorialStoryLaneFor(item) !== `daily-news-story:${day}` ||
       item.type !== "story" ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
@@ -2263,11 +2293,11 @@ export class ContentManager {
     return (await this.store.list())
       .filter(
         (item) =>
-          ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
-            item.idempotencyKey ?? "",
-          ) ||
-            new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(editorialLaneKeyFor(item) ?? "") ||
-            new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(item.idempotencyKey ?? "")) &&
+          (dailyEditorialStoryLaneFor(item) === `daily-news-story:${day}` ||
+            [`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
+              editorialLaneKeyFor(item) ?? "",
+            ) ||
+            new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(editorialLaneKeyFor(item) ?? "")) &&
           this.hasAcceptedEditorialReview(item),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
