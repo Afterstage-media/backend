@@ -1796,7 +1796,7 @@ export class ContentManager {
     if (current.editorialLaneKey === key) return current;
     const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicates.length) throw new DuplicateContentError(duplicates);
-    if (input.dayType === "normal") {
+    if (!isStory && input.dayType === "normal") {
       const items = await this.store.list();
       const mainCandidateExists = items.some(
         (item) =>
