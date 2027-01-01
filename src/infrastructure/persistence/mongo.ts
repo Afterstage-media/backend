@@ -406,7 +406,9 @@ export class MongoContentStore implements ContentRepository {
   }
 
   async findByIdempotencyKey(key: string): Promise<ContentItem | undefined> {
-    const document = await this.collection.findOne({ $or: [{ idempotencyKey: key }, { creationIdempotencyKey: key }] });
+    const document = await this.collection.findOne({
+      $or: [{ idempotencyKey: key }, { creationIdempotencyKey: key }],
+    });
     return document ? this.fromDocument(document) : undefined;
   }
 
