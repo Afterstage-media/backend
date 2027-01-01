@@ -1634,7 +1634,9 @@ export class ContentManager {
       !template.slides.length
     )
       throw new Error("Elegí una plantilla publicada de feed que use la foto real del borrador");
-    const sourceAssets = current.assets.filter((asset) => asset.mediaType === "image");
+    const sourceAssets = (current.socialSlides?.map((slide) => slide.source) ?? current.assets).filter(
+      (asset) => asset.mediaType === "image",
+    );
     const requiredUses: readonly string[] = ["instagram", "commercial", "adaptation", "platform_sublicense"];
     if (
       !sourceAssets.length ||
@@ -1661,7 +1663,11 @@ export class ContentManager {
     }
     if (Object.keys(data).some((key) => !template.fields.some((field) => field.key === key)))
       throw new Error("El preview contiene campos que no existen en la plantilla");
-    const rendered = await this.templateRenderer.render(template, current, data);
+    const rendered = await this.templateRenderer.render(
+      template,
+      current.socialSlides?.length ? { ...current, assets: sourceAssets } : current,
+      data,
+    );
     if (current.updatedAt !== expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (rendered.length !== template.slides.length) throw new Error("La plantilla no renderizó todas sus láminas");
     const toPersist = await Promise.all(
