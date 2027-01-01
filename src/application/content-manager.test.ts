@@ -2308,12 +2308,14 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   assert.equal(keyedAdmitted.creationIdempotencyKey, "fixture-existing-create-key");
   assert.equal((await manager.store.findByIdempotencyKey("fixture-existing-create-key"))?.id, keyedInitial.id);
   assert.equal(
-    (await manager.admitExistingDraftToEditorialReview({
-      id: keyedInitial.id,
-      day: "2030-04-04",
-      dayType: "normal",
-      expectedUpdatedAt: keyedRightsReady.updatedAt,
-    })).id,
+    (
+      await manager.admitExistingDraftToEditorialReview({
+        id: keyedInitial.id,
+        day: "2030-04-04",
+        dayType: "normal",
+        expectedUpdatedAt: keyedRightsReady.updatedAt,
+      })
+    ).id,
     keyedInitial.id,
   );
 
