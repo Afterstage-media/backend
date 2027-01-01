@@ -19,19 +19,28 @@ test("instagram:delete sigue el acceso web de admin y permiso explícito para ot
   }
 });
 
-test("consentimiento global deriva capacidades actuales por rol, permisos y catálogo", () => {
+test("MCP deriva capacidades globales desde el rol vigente", () => {
   const scope = ["capabilities:role-derived"];
   assert.equal(
     canUseTool({ roles: ["admin"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
     true,
   );
-  assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, scope, "crear_nota"), true);
+  assert.equal(
+    canUseTool({ roles: ["editor"], permissions: [] }, scope, "crear_nota"),
+    true,
+  );
   assert.equal(
     canUseTool({ roles: ["editor"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
     false,
   );
-  assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "listar_notas"), true);
-  assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "crear_nota"), false);
+  assert.equal(
+    canUseTool({ roles: ["auditor"], permissions: [] }, scope, "listar_notas"),
+    true,
+  );
+  assert.equal(
+    canUseTool({ roles: ["auditor"], permissions: [] }, scope, "crear_nota"),
+    false,
+  );
   assert.equal(
     canUseTool({ roles: ["social"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
     false,
