@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -2288,6 +2289,52 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   );
   const rightsReviewed = await reviewRights(normalDraft.id, "Banda Aurora");
   assert.equal(rightsReviewed.status, "draft");
+  const keyedInitial = await makeDraft("Río Sintético");
+  const keyedDraft = await manager.update(keyedInitial.id, { idempotencyKey: "fixture-existing-create-key" });
+  await manager.prepareExistingInstagramDraft(
+    keyedInitial.id,
+    template,
+    { headline: "Río Sintético publica un disco", body: "Una noticia de fixture con foto verificada." },
+    keyedDraft.updatedAt,
+  );
+  const keyedRightsReady = await reviewRights(keyedInitial.id, "Río Sintético");
+  const keyedAdmitted = await manager.admitExistingDraftToEditorialReview({
+    id: keyedInitial.id,
+    day: "2030-04-04",
+    dayType: "normal",
+    expectedUpdatedAt: keyedRightsReady.updatedAt,
+  });
+  const keyedHash = createHash("sha256").update(keyedInitial.id).digest("hex").slice(0, 12);
+  assert.equal(keyedAdmitted.idempotencyKey, "fixture-existing-create-key");
+  assert.equal(keyedAdmitted.editorialLaneKey, "weekly-news:2030-04-04:feed-review-" + keyedHash);
+  assert.equal((await manager.store.findByIdempotencyKey("fixture-existing-create-key"))?.id, keyedInitial.id);
+  assert.ok((await manager.listDailyEditorialReviewQueue()).some((entry) => entry.id === keyedInitial.id));
+  const legacyKeyDraftInitial = await makeDraft("Legado de fixture");
+  const legacyKeyDraft = await manager.update(legacyKeyDraftInitial.id, {
+    idempotencyKey: "weekly-news:2030-04-05",
+  });
+  await assert.rejects(
+    () =>
+      manager.admitExistingDraftToEditorialReview({
+        id: legacyKeyDraft.id,
+        day: "2030-04-06",
+        dayType: "normal",
+        expectedUpdatedAt: legacyKeyDraft.updatedAt,
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
+  assert.equal(
+    (
+      await manager.admitExistingDraftToEditorialReview({
+        id: keyedInitial.id,
+        day: "2030-04-04",
+        dayType: "normal",
+        expectedUpdatedAt: keyedRightsReady.updatedAt,
+      })
+    ).id,
+    keyedInitial.id,
+  );
+
   assert.equal(rightsReviewed.socialSlides?.[0]?.source.photoRights?.review.reviewerKind, "ai");
   assert.match(rightsReviewed.socialSlides?.[0]?.source.photoRights?.review.reviewedBy ?? "", /^ai:/);
   const normalQueue = (await manager.listDailyEditorialReviewQueue()).find((entry) => entry.id === normalDraft.id);

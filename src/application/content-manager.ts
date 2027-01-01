@@ -147,6 +147,13 @@ const markPhotoRightsPending = (asset: ContentItem["assets"][number]) =>
     ? { ...asset, photoRights: { ...asset.photoRights, review: { status: "pending" as const } } }
     : asset;
 
+const isNativeEditorialKey = (value: string | undefined) =>
+  /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::[a-z0-9-]+)?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
+    value ?? "",
+  );
+
+const editorialLaneKeyFor = (item: ContentItem) => item.editorialLaneKey ?? item.idempotencyKey;
+
 const instagramDraftSourceFingerprint = (item: ContentItem) =>
   createHash("sha256")
     .update(
@@ -1762,7 +1769,10 @@ export class ContentManager {
       input.dayType === "normal"
         ? `weekly-news:${input.day}:feed-review-${hash}`
         : `editorial-extra:${input.day}:feed-${hash}`;
-    if (current.idempotencyKey === key) return current;
+    if (current.editorialLaneKey === key || (!current.editorialLaneKey && current.idempotencyKey === key))
+      return current;
+    if (current.editorialLaneKey || isNativeEditorialKey(current.idempotencyKey))
+      throw new EditorialReviewError("conflict");
     if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
       current.status !== "draft" ||
@@ -1778,7 +1788,6 @@ export class ContentManager {
       throw new EditorialReviewError("not_reviewable");
     const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicates.length) throw new DuplicateContentError(duplicates);
-    if (current.idempotencyKey) throw new EditorialReviewError("conflict");
     if (input.dayType === "normal") {
       const items = await this.store.list();
       const mainCandidateExists = items.some(
@@ -1788,8 +1797,8 @@ export class ContentManager {
             `weekly-news:${input.day}`,
             `weekly-news:${input.day}:feed-0915`,
             `weekly-news:${input.day}:feed-1415`,
-          ].includes(item.idempotencyKey ?? "") ||
-            new RegExp(`^weekly-news:${input.day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "")) &&
+          ].includes(editorialLaneKeyFor(item) ?? "") ||
+            new RegExp(`^weekly-news:${input.day}:feed-review-[a-f0-9]{12}$`).test(editorialLaneKeyFor(item) ?? "")) &&
           item.editorialMetadata?.dayType !== "extra",
       );
       if (mainCandidateExists || regularFeedOccupant(items, input.day)) throw new EditorialReviewError("conflict");
@@ -1798,7 +1807,7 @@ export class ContentManager {
       current.id,
       "draft",
       {
-        idempotencyKey: key,
+        editorialLaneKey: key,
         editorialMetadata: { ...current.editorialMetadata, dayType: input.dayType },
       },
       input.expectedUpdatedAt,
@@ -2060,7 +2069,7 @@ export class ContentManager {
         `weekly-news:${day}:feed-0915`,
         `weekly-news:${day}:feed-1415`,
       ].includes(item.idempotencyKey ?? "") &&
-        !new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "")) ||
+        !new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(editorialLaneKeyFor(item) ?? "")) ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
       !item.socialRenderedAt ||
@@ -2099,7 +2108,7 @@ export class ContentManager {
 
   private isDailyEditorialCandidate(item: ContentItem) {
     return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
-      item.idempotencyKey ?? "",
+      editorialLaneKeyFor(item) ?? "",
     );
   }
 
@@ -2123,7 +2132,7 @@ export class ContentManager {
       source: item.source,
       tags: item.tags,
       editorialMetadata: item.editorialMetadata ?? null,
-      idempotencyKey: item.idempotencyKey,
+      idempotencyKey: editorialLaneKeyFor(item),
       template: { id: item.socialTemplateId, version: item.socialTemplateVersion, data: item.socialTemplateData },
       assets: item.assets.map(({ id, url, altText, credit, mediaType, photoRights }) => ({
         id,
@@ -2256,7 +2265,7 @@ export class ContentManager {
           ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
             item.idempotencyKey ?? "",
           ) ||
-            new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "") ||
+            new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(editorialLaneKeyFor(item) ?? "") ||
             new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(item.idempotencyKey ?? "")) &&
           this.hasAcceptedEditorialReview(item),
       )

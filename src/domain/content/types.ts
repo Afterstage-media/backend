@@ -176,6 +176,7 @@ export type Channel = (typeof channels)[number];
 export type ContentItem = ContentInput & {
   socialRenderExpectedUpdatedAt?: string;
   socialRenderSourceFingerprint?: string;
+  editorialLaneKey?: string;
   id: string;
   slug: string;
   createdAt: string;

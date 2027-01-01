@@ -41,6 +41,7 @@ export interface ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "editorialLaneKey"
         >
       >,
   ): Promise<ContentItem | undefined>;
@@ -66,6 +67,7 @@ export interface ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "editorialLaneKey"
         >
       >,
     expectedUpdatedAt?: string,
@@ -298,6 +300,7 @@ export class ContentStore implements ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "editorialLaneKey"
         >
       >,
     expectedUpdatedAt?: string,
