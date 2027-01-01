@@ -16,6 +16,7 @@ import { ContentStore } from "../infrastructure/persistence/content-store.js";
 import { MediaAssetStore } from "../infrastructure/persistence/media-assets.js";
 import { MemorySocialTemplateStore } from "../infrastructure/persistence/social-templates.js";
 import { publicationRevisionFor } from "../domain/content/publication-events.js";
+import type { SocialTemplate } from "../domain/content/social-template.js";
 
 test("la simulación no altera el estado editorial", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-"));
@@ -1365,7 +1366,23 @@ test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derec
   assert.equal(replay.id, carousel.id);
   assert.equal((await manager.required(carousel.id)).assets.length, 4);
   await assert.rejects(() => manager.publishDailyEditorial(carousel.id, "2026-12-21"), /foto o afiche original/);
-  const revision = publicationRevisionFor(carousel);
+  for (const slide of [1, 2]) {
+    const current = await manager.required(carousel.id);
+    await manager.reviewInstagramPhotoAsAi({
+      publicationId: carousel.id,
+      slideNumber: slide,
+      reviewerId: "fixture-dot",
+      decision: "approved",
+      relevanceNotes: "La foto documenta el lanzamiento musical y corresponde a la banda del anuncio.",
+      isAuthenticPhotoVerified: true,
+      contextVerified: true,
+      isLicenseVerified: true,
+      expectedUpdatedAt: current.updatedAt,
+      idempotencyKey: `rights:fixture-feed-${slide}`,
+    });
+  }
+  const currentCarousel = await manager.required(carousel.id);
+  const revision = publicationRevisionFor(currentCarousel);
   assert.ok(revision);
   await manager.reviewDailyEditorialCandidate({
     id: carousel.id,
@@ -1610,7 +1627,29 @@ test("acepta candidatos alternativos del scheduler sin confundir feed y story", 
     socialTemplateId: "fixture-template",
     socialTemplateVersion: 1,
     socialRenderedAt: "2026-12-31T12:00:00.000Z",
-    assets: [{ id: "fixture-image", url: "https://afterstage.test/fixture.jpg", altText: "Foto pertinente." }],
+    assets: [
+      {
+        id: "fixture-image",
+        url: "https://afterstage.test/fixture.jpg",
+        altText: "Foto pertinente.",
+        credit: "Fixture",
+        photoRights: {
+          sourceUrl: "https://source.test/fixture-photo",
+          creator: "Fixture",
+          license: "Public domain",
+          licenseVersion: "PD",
+          licenseUrl: "https://source.test/fixture-photo",
+          termsUrl: "https://source.test/fixture-photo",
+          permissionType: "license_terms" as const,
+          evidenceUrl: "https://source.test/fixture-photo",
+          evidenceCheckedAt: new Date().toISOString(),
+          allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"] as const,
+          subjectContext: "Alternativa de prueba",
+          contextType: "artist_or_subject" as const,
+          documentaryPhotograph: true,
+        },
+      },
+    ],
   };
   const feed = await manager.create({
     ...preview,
@@ -1628,7 +1667,20 @@ test("acepta candidatos alternativos del scheduler sin confundir feed y story", 
     [feed, "review:feed-fallback"],
     [story, "review:story-fallback"],
   ] as const) {
-    const revision = publicationRevisionFor(item);
+    const current = await manager.required(item.id);
+    const rightsReviewed = await manager.reviewInstagramPhotoAsAi({
+      publicationId: item.id,
+      slideNumber: 1,
+      reviewerId: "synthetic-dot",
+      decision: "approved",
+      relevanceNotes: "La foto es auténtica y corresponde al tema de la alternativa de prueba.",
+      isAuthenticPhotoVerified: true,
+      contextVerified: true,
+      isLicenseVerified: true,
+      expectedUpdatedAt: current.updatedAt,
+      idempotencyKey: `${key}:photo-rights`,
+    });
+    const revision = publicationRevisionFor(rightsReviewed);
     assert.ok(revision);
     await manager.reviewDailyEditorialCandidate({
       id: item.id,
@@ -1948,4 +2000,245 @@ test("el respaldo diario sin imagen original no llega a publicación", async () 
     updatedAt: new Date().toISOString(),
   } as any;
   assert.equal(hasVerifiedDailyOriginalVisual(item), false);
+});
+
+test("enrola el mismo borrador en revisión IA con preview in-place, rights IA auditable y lanes normal/extra", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-existing-draft-review-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previousFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  context.after(() => {
+    if (previousFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = previousFlag;
+  });
+  let publishCalls = 0;
+  const image = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: "#111114" } })
+    .png()
+    .toBuffer();
+  const template: SocialTemplate = {
+    id: "fixture-photo-post",
+    slug: "fixture-photo-post",
+    name: "Post fixture",
+    description: "Plantilla sintética de prueba",
+    editorialSection: "news",
+    outputType: "post",
+    channels: ["instagram"],
+    status: "published",
+    schemaVersion: 1,
+    templateVersion: 1,
+    visualStyle: {
+      id: "fixture-photo-overlay",
+      name: "Foto oscura",
+      description: "Foto con overlay",
+      layout: "photo-overlay",
+      coverEyebrow: "AFTERSTAGE",
+      palette: { background: "#111114", foreground: "#ffffff", accent: "#7b35ff", overlay: "#080808" },
+    },
+    guidanceVersion: 1,
+    editorialGuidance: {
+      purpose: "Informar",
+      angle: "Noticia",
+      verify: [],
+      slidePlan: [],
+      caption: "",
+      voice: "",
+      avoid: [],
+    },
+    canvas: { width: 1080, height: 1350 },
+    fields: [
+      { key: "headline", label: "Título", required: true, maxLength: 120 },
+      { key: "body", label: "Contexto", required: true, maxLength: 160 },
+    ],
+    slides: [
+      { eyebrow: "NOVEDAD", titleField: "headline", bodyField: "body", accent: "#7b35ff", background: "#111114" },
+    ],
+  };
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        publishCalls += 1;
+        return { instagram: "fixture-meta-id" };
+      },
+    } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+    undefined,
+    undefined,
+    { render: async () => [{ buffer: image, altText: "Banda Aurora en vivo" }] } as any,
+  );
+  const makeDraft = async (name: string) =>
+    manager.create({
+      type: "article",
+      title: `${name} anuncia nueva música`,
+      summary: `${name} prepara un lanzamiento musical.`,
+      body: `${name} anunció novedades sobre su próximo disco.`,
+      instagramCopy: `${name} confirmó un lanzamiento musical.`,
+      source: "https://press.example.test/noticia",
+      tags: [name, "lanzamiento musical"],
+      channels: ["instagram"],
+      assets: [
+        {
+          id: `source-${name}`,
+          url: "https://afterstage.test/source-photo.jpg",
+          mediaType: "image",
+          altText: `${name} durante un show en vivo; imagen de archivo.`,
+          credit: "Foto Fixture",
+          photoRights: {
+            sourceUrl: "https://commons.example.test/file",
+            creator: "Foto Fixture",
+            license: "CC0",
+            licenseVersion: "1.0",
+            licenseUrl: "https://commons.example.test/license",
+            termsUrl: "https://commons.example.test/license",
+            permissionType: "license_terms",
+            evidenceUrl: "https://commons.example.test/file",
+            evidenceCheckedAt: new Date().toISOString(),
+            allowedUses: ["instagram", "commercial", "adaptation", "platform_sublicense"],
+            subjectContext: `${name} show en vivo`,
+            contextType: "artist_or_subject",
+            documentaryPhotograph: true,
+          },
+        },
+      ],
+    });
+  const reviewRights = async (id: string, subject: string) => {
+    const before = await manager.required(id);
+    return manager.reviewInstagramPhotoAsAi({
+      publicationId: id,
+      slideNumber: 1,
+      reviewerId: "fixture-dot",
+      decision: "approved",
+      relevanceNotes: `La foto muestra a ${subject} durante un show en vivo y la licencia CC0 permite estos usos.`,
+      isAuthenticPhotoVerified: true,
+      contextVerified: true,
+      isLicenseVerified: true,
+      expectedUpdatedAt: before.updatedAt,
+      idempotencyKey: `rights-review:${id}`,
+    });
+  };
+
+  const normalDraft = await makeDraft("Banda Aurora");
+  const normalInitialCount = (await manager.store.list()).length;
+  const normalPreview = await manager.prepareExistingInstagramDraft(
+    normalDraft.id,
+    template,
+    { headline: "Banda Aurora anuncia música", body: "La banda confirmó novedades del próximo disco." },
+    normalDraft.updatedAt,
+  );
+  assert.equal(normalPreview.id, normalDraft.id);
+  assert.equal(normalPreview.status, "draft");
+  assert.ok(normalPreview.socialRenderedAt);
+  assert.equal((await manager.store.list()).length, normalInitialCount);
+  assert.equal(
+    (
+      await manager.prepareExistingInstagramDraft(
+        normalDraft.id,
+        template,
+        { headline: "Banda Aurora anuncia música", body: "La banda confirmó novedades del próximo disco." },
+        normalDraft.updatedAt,
+      )
+    ).id,
+    normalDraft.id,
+  );
+  const admittedNormal = await manager.admitExistingDraftToEditorialReview({
+    id: normalDraft.id,
+    day: "2030-04-01",
+    dayType: "normal",
+    expectedUpdatedAt: normalPreview.updatedAt,
+  });
+  assert.equal(admittedNormal.id, normalDraft.id);
+  assert.equal(admittedNormal.status, "draft");
+  assert.equal(
+    (
+      await manager.admitExistingDraftToEditorialReview({
+        id: normalDraft.id,
+        day: "2030-04-01",
+        dayType: "normal",
+        expectedUpdatedAt: normalPreview.updatedAt,
+      })
+    ).id,
+    normalDraft.id,
+  );
+  const pendingQueue = await manager.listDailyEditorialReviewQueue();
+  const pendingEntry = pendingQueue.find((entry) => entry.id === normalDraft.id);
+  assert.ok(pendingEntry);
+  assert.equal(pendingEntry.photoRightsReady, false);
+  assert.ok(pendingEntry.sourceSlides?.[0]?.source.photoRights);
+  await assert.rejects(
+    () =>
+      manager.reviewDailyEditorialCandidate({
+        id: normalDraft.id,
+        expectedRevision: pendingEntry.revision!,
+        decision: "accepted",
+        reason: "Contenido y visual parecen correctos para publicar.",
+        reviewerId: "fixture-dot",
+        idempotencyKey: "editorial-review:pending-rights",
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "photo_rights_pending",
+  );
+  const rightsReviewed = await reviewRights(normalDraft.id, "Banda Aurora");
+  assert.equal(rightsReviewed.status, "draft");
+  assert.equal(rightsReviewed.socialSlides?.[0]?.source.photoRights?.review.reviewerKind, "ai");
+  assert.match(rightsReviewed.socialSlides?.[0]?.source.photoRights?.review.reviewedBy ?? "", /^ai:/);
+  const normalQueue = (await manager.listDailyEditorialReviewQueue()).find((entry) => entry.id === normalDraft.id);
+  assert.ok(normalQueue?.photoRightsReady);
+  const acceptedNormal = await manager.reviewDailyEditorialCandidate({
+    id: normalDraft.id,
+    expectedRevision: normalQueue.revision!,
+    decision: "accepted",
+    reason: "Fuentes, hechos, visual, procedencia y formato cumplen los controles.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:normal",
+  });
+  assert.equal(acceptedNormal.id, normalDraft.id);
+  assert.equal(acceptedNormal.status, "approved");
+  assert.ok((await manager.dailyEditorialReviewCandidates("2030-04-01")).some((item) => item.id === normalDraft.id));
+
+  const extraDraftInitial = await makeDraft("Festival Prisma");
+  const extraDraft = await manager.update(extraDraftInitial.id, {
+    title: "Festival Prisma suma una fecha en Rosario",
+    summary: "El encuentro se realizará en el Anfiteatro Municipal el 20 de mayo.",
+    body: "Festival Prisma anunció una fecha especial en Rosario con artistas de la escena electrónica local.",
+    instagramCopy: "Festival Prisma suma Rosario a su recorrido de mayo.",
+    tags: ["Festival Prisma", "Rosario", "agenda"],
+    source: "https://press.example.test/festival-prisma-rosario",
+  });
+  const extraPreview = await manager.prepareExistingInstagramDraft(
+    extraDraft.id,
+    template,
+    { headline: "Festival Prisma llega a Rosario", body: "La fecha será el 20 de mayo." },
+    extraDraft.updatedAt,
+  );
+  const extraAdmitted = await manager.admitExistingDraftToEditorialReview({
+    id: extraDraft.id,
+    day: "2030-04-02",
+    dayType: "extra",
+    expectedUpdatedAt: extraPreview.updatedAt,
+  });
+  assert.equal(extraAdmitted.status, "draft");
+  const extraRights = await reviewRights(extraDraft.id, "Festival Prisma");
+  const extraQueue = (await manager.listDailyEditorialReviewQueue()).find((entry) => entry.id === extraDraft.id);
+  assert.ok(extraQueue?.photoRightsReady);
+  await manager.reviewDailyEditorialCandidate({
+    id: extraDraft.id,
+    expectedRevision: extraQueue.revision!,
+    decision: "accepted",
+    reason: "Novedad distinta con fuentes, visual, licencia y formato verificados.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:extra",
+  });
+  assert.equal(
+    (await manager.dailyEditorialReviewCandidates("2030-04-02")).some((item) => item.id === extraDraft.id),
+    false,
+  );
+  const scheduledExtra = await manager.scheduleInstagramEditorialExtra(
+    extraDraft.id,
+    "2030-04-02T23:00:00.000Z",
+    "Novedad de alto valor distinta al feed principal del día.",
+  );
+  assert.equal(scheduledExtra.id, extraDraft.id);
+  assert.equal(scheduledExtra.status, "scheduled");
+  assert.equal(extraRights.status, "draft");
+  assert.equal(publishCalls, 0);
 });

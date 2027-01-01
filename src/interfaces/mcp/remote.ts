@@ -1736,6 +1736,136 @@ export const createRemoteMcpServer = (
   );
 
   registerTool(
+    "preparar_borrador_instagram_revision_ia",
+    {
+      title: "Generar preview Instagram en el borrador existente",
+      description:
+        "Renderiza una plantilla publicada sobre el mismo borrador Instagram con foto y trazabilidad ya guardadas. No crea otra nota, no cambia el estado y no aprueba derechos ni contenido. El preview devuelve el mismo ID y URLs renderizadas; ante un cambio concurrente exige volver a leer el borrador.",
+      inputSchema: {
+        id: z.string().uuid(),
+        templateId: z.string().trim().min(1).max(120),
+        data: z.record(z.string(), z.string().max(500)),
+        expectedUpdatedAt: z.string().datetime(),
+      },
+      outputSchema: noteMutationOutputSchema.extend({
+        assets: z.array(z.unknown()),
+        socialSlides: z.array(z.unknown()).optional(),
+        socialRenderedAt: z.string().nullable().optional(),
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ id, templateId, data, expectedUpdatedAt }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const template = await templates.get(templateId);
+      if (!template) throw new Error("No se encontró la plantilla seleccionada");
+      const item = await manager.prepareExistingInstagramDraft(id, template, data, expectedUpdatedAt);
+      return textResult({ ...publicNote(item), updatedBy: actor.userId });
+    },
+  );
+
+  registerTool(
+    "incorporar_borrador_revision_ia",
+    {
+      title: "Incorporar borrador existente a revisión IA",
+      description:
+        "Enrola el mismo preview, sin duplicarlo ni mover su estado, en la cola diaria normal o en la cola extra de Instagram. Exige preview actual, foto y evidencia trazables, ausencia de IDs remotos y revisión/versionado vigente. La vía normal usa el scheduler diario; la vía extra requiere luego el programador extra y su cupo/separación habituales.",
+      inputSchema: {
+        id: z.string().uuid(),
+        day: z.string().date(),
+        dayType: z.enum(["normal", "extra"]),
+        expectedUpdatedAt: z.string().datetime(),
+      },
+      outputSchema: noteMutationOutputSchema,
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async ({ id, day, dayType, expectedUpdatedAt }, extra) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const item = await manager.admitExistingDraftToEditorialReview({ id, day, dayType, expectedUpdatedAt });
+      return textResult({ ...publicNote(item), updatedBy: actor.userId });
+    },
+  );
+
+  registerTool(
+    "revisar_derechos_foto_ia_instagram",
+    {
+      title: "Dictaminar derechos de foto con IA",
+      description:
+        "Registra como IA un dictamen independiente sobre la fotografía, licencia, evidencia, crédito y contexto del borrador. Antes de aprobar, inspeccioná la imagen y la evidencia de origen/terminos; confirmá que sea real, pertinente, que no se presente archivo como actualidad y que la licencia permita Instagram, uso comercial, adaptación y sublicencia técnica a Meta. Si no podés comprobarlo, rechazá. No declares permiso inexistente ni simules una revisión humana. Requiere el gate editorial activo, ID de versión updatedAt y clave idempotente; no cambia el estado editorial ni publica.",
+      inputSchema: {
+        publicationId: z.string().uuid(),
+        slide: z.number().int().min(1).max(9),
+        expectedUpdatedAt: z.string().datetime(),
+        decision: z.enum(["approved", "rejected"]),
+        relevanceNotes: z.string().trim().min(20).max(1000),
+        isAuthenticPhotoVerified: z.boolean().default(false),
+        contextVerified: z.boolean().default(false),
+        isLicenseVerified: z.boolean().default(false),
+        idempotencyKey: z
+          .string()
+          .trim()
+          .min(8)
+          .max(128)
+          .regex(/^[A-Za-z0-9._:-]+$/),
+      },
+      outputSchema: z.object({
+        publicationId: z.string(),
+        slide: z.number(),
+        decision: z.enum(["approved", "rejected"]),
+        reviewerKind: z.literal("ai"),
+        reviewedBy: z.string(),
+        draftStatus: z.string(),
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["notes:write"] }] },
+    },
+    async (
+      {
+        publicationId,
+        slide,
+        expectedUpdatedAt,
+        decision,
+        relevanceNotes,
+        isAuthenticPhotoVerified,
+        contextVerified,
+        isLicenseVerified,
+        idempotencyKey,
+      },
+      extra,
+    ) => {
+      const actor = authFromExtra(extra, "notes:write", writeNotesRoles);
+      const updated = await manager.reviewInstagramPhotoAsAi({
+        publicationId,
+        slideNumber: slide,
+        reviewerId: actor.userId,
+        decision,
+        relevanceNotes,
+        isAuthenticPhotoVerified,
+        contextVerified,
+        isLicenseVerified,
+        expectedUpdatedAt,
+        idempotencyKey,
+      });
+      log("info", "instagram_photo_ai_rights_reviewed", {
+        correlationId,
+        publicationId,
+        slide,
+        reviewerId: actor.userId,
+        decision,
+      });
+      return textResult({
+        publicationId,
+        slide,
+        decision,
+        reviewerKind: "ai",
+        reviewedBy: `ai:${actor.userId}`,
+        draftStatus: updated.status,
+      });
+    },
+  );
+
+  registerTool(
     "resolver_revision_ia",
     {
       title: "Resolver revisión editorial IA",

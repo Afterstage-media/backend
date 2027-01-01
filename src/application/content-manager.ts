@@ -70,7 +70,7 @@ export class ContentIdempotentOperationError extends Error {
 }
 
 export class EditorialReviewError extends Error {
-  constructor(readonly reason: "disabled" | "stale_revision" | "conflict" | "not_reviewable") {
+  constructor(readonly reason: "disabled" | "stale_revision" | "conflict" | "not_reviewable" | "photo_rights_pending") {
     super(
       reason === "disabled"
         ? "La revisión editorial automatizada está desactivada"
@@ -78,7 +78,9 @@ export class EditorialReviewError extends Error {
           ? "La pieza cambió desde la revisión; consultá la cola y evaluá su versión actual"
           : reason === "conflict"
             ? "La clave de revisión ya se usó con otra decisión"
-            : "La pieza no es un candidato editorial diario revisable",
+            : reason === "photo_rights_pending"
+              ? "La foto necesita un dictamen de derechos y pertinencia antes de aceptar la revisión editorial"
+              : "La pieza no es un candidato editorial diario revisable",
     );
     this.name = "EditorialReviewError";
   }
@@ -392,6 +394,7 @@ export class ContentManager {
           body: input.body,
           status: "draft",
           channels: ["instagram"],
+          visualSource: input.photo ? "photograph" : "brand_graphic",
           assets: [],
           instagramCopy: input.instagramCopy,
           tags: input.tags,
@@ -1579,6 +1582,185 @@ export class ContentManager {
     return updated;
   }
 
+  /** Renders an existing Instagram-only draft in place; never creates or advances a publication. */
+  async prepareExistingInstagramDraft(
+    id: string,
+    template: SocialTemplate,
+    data: Record<string, string>,
+    expectedUpdatedAt: string,
+  ): Promise<ContentItem> {
+    const current = await this.required(id);
+    if (current.socialRenderedAt) {
+      if (
+        current.socialTemplateId === template.id &&
+        JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data)
+      )
+        return current;
+      throw new EditorialReviewError("conflict");
+    }
+    if (
+      current.status !== "draft" ||
+      current.channels.length !== 1 ||
+      current.channels[0] !== "instagram" ||
+      current.remoteIds.instagram ||
+      current.publishedMediaId ||
+      current.containerId
+    )
+      throw new EditorialReviewError("not_reviewable");
+    if (current.updatedAt !== expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
+    if (
+      template.status !== "published" ||
+      !template.channels.includes("instagram") ||
+      !["post", "carousel"].includes(template.outputType) ||
+      template.artworkSvg ||
+      !template.slides.length
+    )
+      throw new Error("Elegí una plantilla publicada de feed que use la foto real del borrador");
+    const sourceAssets = current.assets.filter((asset) => asset.mediaType === "image");
+    const requiredUses: readonly string[] = ["instagram", "commercial", "adaptation", "platform_sublicense"];
+    if (
+      !sourceAssets.length ||
+      sourceAssets.some(
+        (asset) =>
+          !isHttpsUrl(asset.url) ||
+          !asset.credit.trim() ||
+          !asset.photoRights ||
+          !isHttpsUrl(asset.photoRights.sourceUrl) ||
+          !isHttpsUrl(asset.photoRights.evidenceUrl) ||
+          !isHttpsUrl(asset.photoRights.licenseUrl) ||
+          !isHttpsUrl(asset.photoRights.termsUrl) ||
+          requiredUses.some(
+            (use) => !asset.photoRights!.allowedUses.includes(use as (typeof asset.photoRights.allowedUses)[number]),
+          ),
+      )
+    )
+      throw new Error("El borrador necesita foto pública, crédito y trazabilidad completa antes de generar el preview");
+    for (const field of template.fields) {
+      const value = data[field.key]?.trim() ?? "";
+      if (field.required && !value) throw new Error(`Completá el campo «${field.label}» de la plantilla`);
+      if (value.length > field.maxLength)
+        throw new Error(`El campo «${field.label}» supera ${field.maxLength} caracteres`);
+    }
+    if (Object.keys(data).some((key) => !template.fields.some((field) => field.key === key)))
+      throw new Error("El preview contiene campos que no existen en la plantilla");
+    const rendered = await this.templateRenderer.render(template, current, data);
+    if (current.updatedAt !== expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
+    if (rendered.length !== template.slides.length) throw new Error("La plantilla no renderizó todas sus láminas");
+    const toPersist = await Promise.all(
+      rendered.map(async (image, index) => {
+        const source = sourceAssets[index % sourceAssets.length]!;
+        return {
+          ...image,
+          buffer: await sharp(image.buffer).jpeg({ quality: 90, chromaSubsampling: "4:4:4" }).toBuffer(),
+          altText: `[Plantilla:${template.slug}] ${image.altText}`,
+          credit: source.credit,
+          photoRights: source.photoRights,
+        };
+      }),
+    );
+    const assets = await this.persistCarouselImages(id, toPersist, "jpeg");
+    const socialSlides = rendered.map((_, index) => {
+      const source = sourceAssets[index % sourceAssets.length]!;
+      const slide = template.slides[index]!;
+      return {
+        text: [data[slide.titleField], slide.bodyField ? data[slide.bodyField] : ""].filter(Boolean).join("\n"),
+        source,
+      };
+    });
+    const latest = await this.required(id);
+    if (latest.updatedAt !== expectedUpdatedAt || latest.status !== "draft") {
+      if (this.mediaStorage?.configured)
+        await this.mediaStorage.syncContentAssets(id, latest.assets).catch(() => undefined);
+      else await this.media.remove(assets).catch(() => undefined);
+      throw new EditorialReviewError("stale_revision");
+    }
+    const updated = await this.store.updateIfStatus(
+      id,
+      "draft",
+      {
+        type: template.outputType,
+        assets,
+        socialSlides,
+        socialTemplateId: template.id,
+        socialTemplateVersion: template.templateVersion,
+        socialTemplateData: data,
+        socialRenderedAt: new Date().toISOString(),
+        visualSource: "photograph",
+      },
+      expectedUpdatedAt,
+    );
+    if (!updated) throw new EditorialReviewError("stale_revision");
+    if (this.mediaStorage?.configured)
+      await this.mediaStorage.syncContentAssets(id, [...updated.assets, ...socialSlides.map((slide) => slide.source)]);
+    return updated;
+  }
+
+  /** Enlists the same previewed draft in one explicit daily or extra review lane. */
+  async admitExistingDraftToEditorialReview(input: {
+    id: string;
+    day: string;
+    dayType: "normal" | "extra";
+    expectedUpdatedAt: string;
+  }): Promise<ContentItem> {
+    if (process.env.EDITORIAL_AI_REVIEW_ENABLED !== "true") throw new EditorialReviewError("disabled");
+    const parsedDay = new Date(`${input.day}T00:00:00.000Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(input.day) ||
+      !Number.isFinite(parsedDay.getTime()) ||
+      parsedDay.toISOString().slice(0, 10) !== input.day
+    )
+      throw new Error("La fecha de revisión debe usar YYYY-MM-DD con una fecha válida");
+    const current = await this.required(input.id);
+    const hash = createHash("sha256").update(current.id).digest("hex").slice(0, 12);
+    const key =
+      input.dayType === "normal"
+        ? `weekly-news:${input.day}:feed-review-${hash}`
+        : `editorial-extra:${input.day}:feed-${hash}`;
+    if (current.idempotencyKey === key) return current;
+    if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
+    if (
+      current.status !== "draft" ||
+      current.type === "story" ||
+      current.channels.length !== 1 ||
+      current.channels[0] !== "instagram" ||
+      !current.socialRenderedAt ||
+      !publicationRevisionFor(current) ||
+      current.remoteIds.instagram ||
+      current.containerId ||
+      current.publishedMediaId
+    )
+      throw new EditorialReviewError("not_reviewable");
+    const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
+    if (duplicates.length) throw new DuplicateContentError(duplicates);
+    if (current.idempotencyKey) throw new EditorialReviewError("conflict");
+    if (input.dayType === "normal") {
+      const items = await this.store.list();
+      const mainCandidateExists = items.some(
+        (item) =>
+          item.id !== current.id &&
+          ([
+            `weekly-news:${input.day}`,
+            `weekly-news:${input.day}:feed-0915`,
+            `weekly-news:${input.day}:feed-1415`,
+          ].includes(item.idempotencyKey ?? "") ||
+            new RegExp(`^weekly-news:${input.day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "")) &&
+          item.editorialMetadata?.dayType !== "extra",
+      );
+      if (mainCandidateExists || regularFeedOccupant(items, input.day)) throw new EditorialReviewError("conflict");
+    }
+    const updated = await this.store.updateIfStatus(
+      current.id,
+      "draft",
+      {
+        idempotencyKey: key,
+        editorialMetadata: { ...current.editorialMetadata, dayType: input.dayType },
+      },
+      input.expectedUpdatedAt,
+    );
+    if (!updated) throw new EditorialReviewError("stale_revision");
+    return updated;
+  }
+
   async searchPhotoCandidates(query: string, limit = 10) {
     return this.openverse.search(query, limit);
   }
@@ -1596,8 +1778,11 @@ export class ContentManager {
     isAuthenticPhotoVerified = false,
     contextVerified = false,
     isLicenseVerified = false,
+    options: { reviewerKind?: "human" | "ai"; expectedUpdatedAt?: string; idempotencyKey?: string } = {},
   ): Promise<ContentItem> {
     const item = await this.required(publicationId);
+    if (options.expectedUpdatedAt && item.updatedAt !== options.expectedUpdatedAt)
+      throw new EditorialReviewError("stale_revision");
     if (
       item.status !== "draft" &&
       item.status !== "review" &&
@@ -1679,6 +1864,8 @@ export class ContentManager {
       review: {
         status: decision,
         reviewedBy: reviewerId,
+        reviewerKind: options.reviewerKind ?? "human",
+        ...(options.idempotencyKey ? { idempotencyKey: idempotencyKeySchema.parse(options.idempotencyKey) } : {}),
         reviewedAt: new Date().toISOString(),
         relevanceNotes: relevanceNotes.trim(),
         isAuthenticPhotoVerified,
@@ -1693,9 +1880,58 @@ export class ContentManager {
           ),
         }
       : { assets: item.assets.map((asset, index) => (index === slideIndex ? { ...asset, photoRights } : asset)) };
-    const updated = await this.store.update(item.id, patch);
+    const updated = options.expectedUpdatedAt
+      ? await this.store.updateIfStatus(item.id, item.status, patch, options.expectedUpdatedAt)
+      : await this.store.update(item.id, patch);
     if (!updated) throw new Error("No se pudo registrar la revisión de derechos de la foto");
     return updated;
+  }
+
+  async reviewInstagramPhotoAsAi(input: {
+    publicationId: string;
+    slideNumber: number;
+    reviewerId: string;
+    decision: "approved" | "rejected";
+    relevanceNotes: string;
+    isAuthenticPhotoVerified: boolean;
+    contextVerified: boolean;
+    isLicenseVerified: boolean;
+    expectedUpdatedAt: string;
+    idempotencyKey: string;
+  }): Promise<ContentItem> {
+    if (process.env.EDITORIAL_AI_REVIEW_ENABLED !== "true") throw new EditorialReviewError("disabled");
+    const key = idempotencyKeySchema.parse(input.idempotencyKey);
+    const current = await this.required(input.publicationId);
+    const sources = current.socialSlides?.map((slide) => slide.source) ?? current.assets;
+    const photo = sources[input.slideNumber - 1];
+    const previous = photo?.photoRights?.review;
+    const reviewerId = `ai:${input.reviewerId}`;
+    if (previous?.idempotencyKey === key) {
+      if (
+        previous.reviewedBy === reviewerId &&
+        previous.reviewerKind === "ai" &&
+        previous.status === input.decision &&
+        previous.relevanceNotes === input.relevanceNotes.trim() &&
+        previous.isAuthenticPhotoVerified === input.isAuthenticPhotoVerified &&
+        previous.contextVerified === input.contextVerified &&
+        previous.isLicenseVerified === input.isLicenseVerified
+      )
+        return current;
+      throw new EditorialReviewError("conflict");
+    }
+    if (previous?.status === "approved" || previous?.status === "rejected") throw new EditorialReviewError("conflict");
+    if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
+    return this.reviewInstagramPhoto(
+      input.publicationId,
+      input.slideNumber,
+      reviewerId,
+      input.decision,
+      input.relevanceNotes,
+      input.isAuthenticPhotoVerified,
+      input.contextVerified,
+      input.isLicenseVerified,
+      { reviewerKind: "ai", expectedUpdatedAt: input.expectedUpdatedAt, idempotencyKey: key },
+    );
   }
 
   async discardDraft(id: string): Promise<boolean> {
@@ -1791,6 +2027,7 @@ export class ContentManager {
         "La pieza diaria necesita una foto o afiche original verificable; una gráfica de texto no alcanza",
       );
     }
+    if (!instagramPhotoRightsReadiness(item).ready) throw new EditorialReviewError("photo_rights_pending");
     if (!this.hasAcceptedEditorialReview(item)) return item;
     if (
       item.status === "published" ||
@@ -1815,7 +2052,7 @@ export class ContentManager {
   }
 
   private isDailyEditorialCandidate(item: ContentItem) {
-    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?)$/.test(
+    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
       item.idempotencyKey ?? "",
     );
   }
@@ -1850,6 +2087,8 @@ export class ContentManager {
         mediaType,
         photoRights,
       })),
+      sourceSlides: item.socialSlides?.map(({ text, source }) => ({ text, source })) ?? [],
+      photoRightsReady: instagramPhotoRightsReadiness(item).ready,
       revision,
       currentReview: item.editorialAiReview
         ? {
@@ -1882,6 +2121,9 @@ export class ContentManager {
       reason.length > 1000
     )
       throw new EditorialReviewError("not_reviewable");
+    if (input.expectedRevision !== publicationRevisionFor(current)) throw new EditorialReviewError("stale_revision");
+    if (input.decision === "accepted" && !instagramPhotoRightsReadiness(current).ready)
+      throw new EditorialReviewError("photo_rights_pending");
     const result = await this.store.recordEditorialAiReview({
       id: input.id,
       expectedRevision: input.expectedRevision,
@@ -1988,6 +2230,8 @@ export class ContentManager {
     const current = await this.required(id);
     if (this.isDailyEditorialCandidate(current) && !this.hasAcceptedEditorialReview(current))
       throw new EditorialReviewError("not_reviewable");
+    if (this.isDailyEditorialCandidate(current) && !instagramPhotoRightsReadiness(current).ready)
+      throw new EditorialReviewError("photo_rights_pending");
     const trimmedReason = reason.trim();
     if (current.instagramDailyExtraReason) {
       if (current.status === "scheduled" && current.scheduledAt === scheduledAt) return current;
@@ -2082,6 +2326,8 @@ export class ContentManager {
     const current = await this.required(id);
     if (this.isDailyEditorialCandidate(current) && !this.hasAcceptedEditorialReview(current))
       throw new EditorialReviewError("not_reviewable");
+    if (this.isDailyEditorialCandidate(current) && !instagramPhotoRightsReadiness(current).ready)
+      throw new EditorialReviewError("photo_rights_pending");
     if (current.status === "published" && current.channels.includes("instagram") && current.remoteIds.instagram) {
       throw new InstagramPublicationGuardError("already_published");
     }
