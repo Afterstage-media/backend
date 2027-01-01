@@ -2209,6 +2209,82 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   assert.equal(normalPreview.status, "draft");
   assert.ok(normalPreview.socialRenderedAt);
   assert.equal((await manager.store.list()).length, normalInitialCount);
+  const storyOriginal = await makeDraft("Luz Sintética");
+  const storyBefore = await manager.update(storyOriginal.id, {
+    type: "story",
+    idempotencyKey: "daily-news-story:2030-04-07:slot-1",
+  });
+  const storyTemplate: SocialTemplate = {
+    ...template,
+    id: "fixture-photo-story",
+    slug: "fixture-photo-story",
+    name: "Story fixture",
+    outputType: "story",
+    canvas: { width: 1080, height: 1920 },
+    visualStyle: { ...template.visualStyle, layout: "photo-overlay" },
+  };
+  const storyPreview = await manager.prepareExistingInstagramDraft(
+    storyOriginal.id,
+    storyTemplate,
+    { headline: "Luz Sintética anuncia un disco", body: "La banda confirmó el lanzamiento." },
+    storyBefore.updatedAt,
+  );
+  assert.equal(storyPreview.id, storyOriginal.id);
+  assert.equal(storyPreview.type, "story");
+  assert.equal(storyPreview.status, "draft");
+  assert.equal(storyPreview.idempotencyKey, "daily-news-story:2030-04-07:slot-1");
+  assert.equal(storyPreview.assets[0]?.credit, "Foto Fixture");
+  assert.equal(storyPreview.socialSlides?.[0]?.source.photoRights?.sourceUrl, "https://commons.example.test/file");
+  const storyReplay = await manager.prepareExistingInstagramDraft(
+    storyOriginal.id,
+    storyTemplate,
+    { headline: "Luz Sintética anuncia un disco", body: "La banda confirmó el lanzamiento." },
+    storyBefore.updatedAt,
+  );
+  assert.equal(storyReplay.updatedAt, storyPreview.updatedAt);
+  const storyRights = await reviewRights(storyOriginal.id, "Luz Sintética");
+  const storyAdmitted = await manager.admitExistingDraftToEditorialReview({
+    id: storyOriginal.id,
+    day: "2030-04-07",
+    dayType: "normal",
+    expectedUpdatedAt: storyRights.updatedAt,
+  });
+  assert.equal(storyAdmitted.id, storyOriginal.id);
+  const editedStory = await manager.update(storyOriginal.id, {
+    title: "Luz Sintética confirma el nombre de su nuevo disco",
+  });
+  const rerenderedStory = await manager.prepareExistingInstagramDraft(
+    storyOriginal.id,
+    storyTemplate,
+    { headline: "Luz Sintética confirma el nuevo disco", body: "El título fue confirmado por la banda." },
+    editedStory.updatedAt,
+  );
+  assert.equal(rerenderedStory.type, "story");
+  assert.equal(rerenderedStory.editorialAiReview, undefined);
+  const currentStoryQueue = (await manager.listDailyEditorialReviewQueue()).find(
+    (entry) => entry.id === storyOriginal.id,
+  );
+  assert.ok(currentStoryQueue?.photoRightsReady);
+  const acceptedStory = await manager.reviewDailyEditorialCandidate({
+    id: storyOriginal.id,
+    expectedRevision: currentStoryQueue.revision!,
+    decision: "accepted",
+    reason: "La foto, la fuente y el copy de fixture corresponden a la noticia.",
+    reviewerId: "fixture-dot",
+    idempotencyKey: "editorial-review:story-fullbleed",
+  });
+  assert.equal(acceptedStory.status, "approved");
+  assert.equal(publishCalls, 0);
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        storyOriginal.id,
+        template,
+        { headline: "feed", body: "feed" },
+        storyBefore.updatedAt,
+      ),
+    (error) => error instanceof Error && error.message.includes("mismo formato"),
+  );
   assert.equal(
     (
       await manager.prepareExistingInstagramDraft(
@@ -2270,7 +2346,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   assert.equal(rerendered.editorialAiReview, undefined);
   assert.equal(rerendered.socialSlides?.[0]?.source.id, originalPhotoId);
   assert.notEqual(publicationRevisionFor(rerendered), firstPreviewRevision);
-  assert.equal((await manager.store.list()).length, normalInitialCount + 1);
+  assert.equal((await manager.store.list()).length, normalInitialCount + 2);
   const rerenderRevision = publicationRevisionFor(rerendered)!;
   const currentQueueAfterRerender = (await manager.listDailyEditorialReviewQueue()).find(
     (entry) => entry.id === rerenderDraft.id,
