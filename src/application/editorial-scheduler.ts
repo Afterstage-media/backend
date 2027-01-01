@@ -7,12 +7,68 @@ export type EditorialAutomationRun = {
   rejectionCounts?: Record<string, number>;
 };
 
+export type DailyEditorialReviewCandidate = {
+  id: string;
+  type: string;
+  idempotencyKey?: string;
+  revision?: string;
+  currentReview?: { decision: "accepted" | "rejected"; revision: string; isCurrent: boolean } | null;
+};
+
+/** Request one bounded replacement only after every current-day candidate was rejected. */
+export const rejectedDailyEditorialFallback = (
+  candidates: DailyEditorialReviewCandidate[],
+  day: string,
+  type: "feed" | "story",
+  acceptedCount = 0,
+) => {
+  if (type === "feed" ? acceptedCount > 0 : acceptedCount >= 2) return undefined;
+  const dailyCandidates = candidates.filter((candidate) => {
+    const key = candidate.idempotencyKey ?? "";
+    if (type === "feed")
+      return candidate.type !== "story" && (key === `weekly-news:${day}` || key.startsWith(`weekly-news:${day}:feed-`));
+    return candidate.type === "story" && new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(key);
+  });
+  if (!dailyCandidates.length) return undefined;
+
+  const fallbackAlreadyUsed = dailyCandidates.some((candidate) =>
+    type === "feed"
+      ? (candidate.idempotencyKey ?? "").startsWith(`weekly-news:${day}:feed-review-`)
+      : candidate.idempotencyKey === `daily-news-story:${day}:slot-3`,
+  );
+  if (fallbackAlreadyUsed) return undefined;
+
+  const currentRejections = dailyCandidates.filter(
+    (candidate) =>
+      candidate.currentReview?.decision === "rejected" &&
+      candidate.currentReview.isCurrent &&
+      Boolean(candidate.revision) &&
+      candidate.currentReview.revision === candidate.revision,
+  );
+  if (!currentRejections.length) return undefined;
+
+  const hasUnreviewedAlternative = dailyCandidates.some(
+    (candidate) =>
+      !(
+        candidate.currentReview?.isCurrent &&
+        candidate.currentReview.revision === candidate.revision &&
+        (candidate.currentReview.decision === "accepted" || candidate.currentReview.decision === "rejected")
+      ),
+  );
+  if (hasUnreviewedAlternative) return undefined;
+
+  const rejected = currentRejections.sort((a, b) => b.id.localeCompare(a.id))[0]!;
+  return { rejectedCandidateId: rejected.id, retryToken: rejected.revision!.slice(0, 12) };
+};
+
 /** Keep feed and story runs visible independently; the story key sorts after the feed key. */
 export const splitEditorialAutomationRuns = (runs: EditorialAutomationRun[]) => {
   const feed =
     [...runs].filter((run) => !run.week.endsWith(":story")).sort((a, b) => b.week.localeCompare(a.week))[0] ?? null;
   const story =
-    [...runs].filter((run) => run.week.endsWith(":story")).sort((a, b) => b.week.localeCompare(a.week))[0] ?? null;
+    [...runs]
+      .filter((run) => run.week.endsWith(":story") || run.week.includes(":story:review-"))
+      .sort((a, b) => b.week.localeCompare(a.week))[0] ?? null;
   return { feed, story };
 };
 

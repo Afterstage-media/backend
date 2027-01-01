@@ -453,7 +453,7 @@ export class ContentManager {
       (item) =>
         item.type === "story" &&
         (item.idempotencyKey ?? "").startsWith(`daily-news-story:${day}`) &&
-        /^daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?$/.test(item.idempotencyKey ?? ""),
+        /^daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?$/.test(item.idempotencyKey ?? ""),
     ).length;
     if (dailyStoryCount >= 2) return;
     const feed = items.find(
@@ -1772,12 +1772,13 @@ export class ContentManager {
   async publishDailyEditorial(id: string, day: string): Promise<ContentItem> {
     let item = await this.required(id);
     if (
-      ![
+      (![
         `weekly-news:${day}`,
         `weekly-news:${day}:feed-0900`,
         `weekly-news:${day}:feed-0915`,
         `weekly-news:${day}:feed-1415`,
-      ].includes(item.idempotencyKey ?? "") ||
+      ].includes(item.idempotencyKey ?? "") &&
+        !new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "")) ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
       !item.socialRenderedAt ||
@@ -1814,7 +1815,7 @@ export class ContentManager {
   }
 
   private isDailyEditorialCandidate(item: ContentItem) {
-    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?)$/.test(
+    return /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415|review-[a-f0-9]{12}))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[1-3]|teaser))?)$/.test(
       item.idempotencyKey ?? "",
     );
   }
@@ -1898,7 +1899,7 @@ export class ContentManager {
   async publishDailyEditorialStory(id: string, day: string): Promise<ContentItem> {
     let item = await this.required(id);
     if (
-      !new RegExp(`^daily-news-story:${day}(?::(?:slot-[12]|teaser))?$`).test(item.idempotencyKey ?? "") ||
+      !new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(item.idempotencyKey ?? "") ||
       item.type !== "story" ||
       item.channels.length !== 1 ||
       item.channels[0] !== "instagram" ||
@@ -1967,7 +1968,8 @@ export class ContentManager {
           ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
             item.idempotencyKey ?? "",
           ) ||
-            new RegExp(`^daily-news-story:${day}(?::(?:slot-[12]|teaser))?$`).test(item.idempotencyKey ?? "")) &&
+            new RegExp(`^weekly-news:${day}:feed-review-[a-f0-9]{12}$`).test(item.idempotencyKey ?? "") ||
+            new RegExp(`^daily-news-story:${day}(?::(?:slot-[1-3]|teaser))?$`).test(item.idempotencyKey ?? "")) &&
           this.hasAcceptedEditorialReview(item),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
