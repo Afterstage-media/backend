@@ -206,9 +206,7 @@ export class ContentStore implements ContentRepository {
   }
 
   async findByIdempotencyKey(key: string): Promise<ContentItem | undefined> {
-    return (await this.read()).contents.find(
-      (item) => item.idempotencyKey === key,
-    );
+    return (await this.read()).contents.find((item) => item.idempotencyKey === key);
   }
 
   async create(input: ContentInput): Promise<ContentItem> {
