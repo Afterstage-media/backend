@@ -125,7 +125,7 @@ import {
   type UserDirectory,
 } from "../http/security.js";
 import { log } from "../http/logger.js";
-import { canUseScope, canUseTool, toolScopes, type McpScope } from "./policy.js";
+import { canUseScope, canUseTool, toolScopes } from "./policy.js";
 
 const oauthSecuritySchemes = (scope: McpScope) => [
   { type: "oauth2" as const, scopes: [scope] },
@@ -140,19 +140,22 @@ import type { MediaAssetService } from "../../infrastructure/integrations/media-
 type McpExtra = { authInfo?: { scopes: string[]; extra?: Record<string, unknown> } };
 
 const authFromExtra = (extra: McpExtra, scope: McpScope, allowedRoles?: readonly string[]) => {
-  const scopes = extra.authInfo?.scopes ?? [];
-  const roles = Array.isArray(extra.authInfo?.extra?.roles)
-    ? extra.authInfo.extra.roles.filter((role): role is Role => typeof role === "string")
+  const authInfo = extra.authInfo;
+  if (!authInfo) throw new Error("La autorización MCP no está disponible");
+  const scopes = authInfo.scopes;
+  const roleValues = Array.isArray(authInfo.extra?.roles)
+    ? authInfo.extra.roles.filter((role): role is Role => typeof role === "string")
     : [];
-  const permissions = Array.isArray(extra.authInfo?.extra?.permissions)
-    ? extra.authInfo.extra.permissions.filter((permission): permission is Permission => typeof permission === "string")
+  const roles: string[] = roleValues;
+  const permissions = Array.isArray(authInfo.extra?.permissions)
+    ? authInfo.extra.permissions.filter((permission): permission is Permission => typeof permission === "string")
     : [];
   if (
     (!scopes.includes(scope) && !scopes.includes("capabilities:role-derived")) ||
-    !canUseScope({ roles, permissions }, scope)
+    !canUseScope({ roles: roleValues, permissions }, scope)
   )
     throw new Error(`Se requiere acceso vigente a ${scope}`);
-  const userId = typeof extra.authInfo.extra?.userId === "string" ? extra.authInfo.extra.userId : "";
+  const userId = typeof authInfo.extra?.userId === "string" ? authInfo.extra.userId : "";
   if (!userId) throw new Error("La identidad del usuario no está disponible");
   if (allowedRoles && !allowedRoles.some((role) => roles.includes(role))) {
     throw new Error("Tu usuario no tiene permiso para consultar este módulo");
