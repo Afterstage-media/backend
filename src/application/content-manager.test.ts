@@ -2153,11 +2153,19 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     ).id,
     normalDraft.id,
   );
-  const rerenderDraft = await makeDraft("Banda Horizonte");
+  const rerenderInitial = await makeDraft("Festival Prisma");
+  const rerenderDraft = await manager.update(rerenderInitial.id, {
+    title: "Festival Prisma abre una residencia en Mendoza",
+    summary: "El ciclo mensual suma una fecha íntima en el Teatro Central.",
+    body: "La residencia propone conciertos acústicos con repertorio de archivo y conversaciones posteriores.",
+    instagramCopy: "Festival Prisma inicia una residencia acústica mensual en Mendoza.",
+    tags: ["Festival Prisma", "Mendoza", "residencia acústica"],
+    source: "https://press.example.test/festival-prisma-mendoza-residencia",
+  });
   const firstRendered = await manager.prepareExistingInstagramDraft(
     rerenderDraft.id,
     template,
-    { headline: "Banda Horizonte anuncia música", body: "La banda confirmó novedades del próximo disco." },
+    { headline: "Festival Prisma llega a Mendoza", body: "Una residencia acústica mensual." },
     rerenderDraft.updatedAt,
   );
   await manager.admitExistingDraftToEditorialReview({
@@ -2178,15 +2186,15 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   });
   assert.equal(rejectedPreview.editorialAiReview?.decision, "rejected");
   const editedDraft = await manager.update(rerenderDraft.id, {
-    title: "Banda Horizonte recuerda su show de archivo",
-    summary: "Una mirada retrospectiva al concierto pasado.",
-    body: "La banda revisita el registro de su presentación anterior.",
-    instagramCopy: "Un repaso por el show de archivo de Banda Horizonte.",
+    title: "Festival Prisma revisita su primer concierto de Mendoza",
+    summary: "El ciclo recuerda la presentación que dio origen a la residencia.",
+    body: "El equipo de Festival Prisma comparte el registro de su primera noche en el Teatro Central.",
+    instagramCopy: "Un repaso por el concierto inaugural de Festival Prisma en Mendoza.",
   });
   const rerendered = await manager.prepareExistingInstagramDraft(
     rerenderDraft.id,
     template,
-    { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
+    { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
     editedDraft.updatedAt,
   );
   assert.equal(rerendered.id, rerenderDraft.id);
@@ -2203,8 +2211,8 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   const replayedRerender = await manager.prepareExistingInstagramDraft(
     rerenderDraft.id,
     template,
-    { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
-    rerendered.updatedAt,
+    { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
+    editedDraft.updatedAt,
   );
   assert.equal(replayedRerender.updatedAt, rerendered.updatedAt);
   await assert.rejects(
@@ -2213,7 +2221,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
         rerenderDraft.id,
         template,
         { headline: "Contenido diferente", body: "Otra decisión para la misma clave." },
-        rerendered.updatedAt,
+        editedDraft.updatedAt,
       ),
     (error) => error instanceof EditorialReviewError && error.reason === "conflict",
   );
@@ -2222,12 +2230,12 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
       manager.prepareExistingInstagramDraft(
         rerenderDraft.id,
         template,
-        { headline: "Banda Horizonte recuerda su show", body: "Un repaso por la presentación anterior." },
+        { headline: "Festival Prisma recuerda su primera fecha", body: "Un repaso por la presentación inaugural." },
         normalDraft.updatedAt,
       ),
     (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
   );
-  await reviewRights(rerenderDraft.id, "Banda Horizonte");
+  await reviewRights(rerenderDraft.id, "Festival Prisma");
   const rightsCurrentRevision = publicationRevisionFor(await manager.required(rerenderDraft.id))!;
   const acceptedRerender = await manager.reviewDailyEditorialCandidate({
     id: rerenderDraft.id,

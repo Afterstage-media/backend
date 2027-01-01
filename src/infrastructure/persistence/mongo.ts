@@ -463,6 +463,7 @@ export class MongoContentStore implements ContentRepository {
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
           | "instagramRemovalAttempt"
+          | "editorialAiReview"
         >
       >,
   ): Promise<ContentItem | undefined> {
@@ -500,6 +501,9 @@ export class MongoContentStore implements ContentRepository {
           | "instagramMediaPublishedAt"
           | "instagramRemoval"
           | "instagramRemovalAttempt"
+          | "editorialAiReview"
+          | "socialRenderExpectedUpdatedAt"
+          | "socialRenderSourceFingerprint"
         >
       >,
     expectedUpdatedAt?: string,
@@ -511,7 +515,12 @@ export class MongoContentStore implements ContentRepository {
     });
     const result = await this.collection.updateOne(
       { _id: id, status: expectedStatus, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}) },
-      { $set: values },
+      {
+        $set: values,
+        ...(Object.hasOwn(patch, "editorialAiReview") && patch.editorialAiReview === undefined
+          ? { $unset: { editorialAiReview: "" } }
+          : {}),
+      },
     );
     return result.matchedCount === 1 ? this.get(id) : undefined;
   }

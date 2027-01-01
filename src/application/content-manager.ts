@@ -1611,7 +1611,9 @@ export class ContentManager {
         current.socialRenderExpectedUpdatedAt === expectedUpdatedAt;
       if (exactReplay) return current;
       if (current.socialRenderSourceFingerprint === instagramDraftSourceFingerprint(current)) {
-        throw new EditorialReviewError(expectedUpdatedAt === current.updatedAt ? "conflict" : "stale_revision");
+        throw new EditorialReviewError(
+          expectedUpdatedAt === current.socialRenderExpectedUpdatedAt ? "conflict" : "stale_revision",
+        );
       }
     }
     if (
@@ -1686,7 +1688,9 @@ export class ContentManager {
     const latest = await this.required(id);
     if (latest.updatedAt !== expectedUpdatedAt || latest.status !== "draft") {
       if (this.mediaStorage?.configured)
-        await this.mediaStorage.syncContentAssets(id, latest.assets).catch(() => undefined);
+        await this.mediaStorage
+          .syncContentAssets(id, [...latest.assets, ...(latest.socialSlides ?? []).map((slide) => slide.source)])
+          .catch(() => undefined);
       else await this.media.remove(assets).catch(() => undefined);
       throw new EditorialReviewError("stale_revision");
     }
@@ -1708,7 +1712,24 @@ export class ContentManager {
       },
       expectedUpdatedAt,
     );
-    if (!updated) throw new EditorialReviewError("stale_revision");
+    if (!updated) {
+      const latest = await this.required(id);
+      if (this.mediaStorage?.configured) {
+        await Promise.all(
+          assets
+            .map((asset) => asset.mediaAssetId || asset.id)
+            .filter(Boolean)
+            .map((assetId) => this.mediaStorage!.removeAsset(assetId).catch(() => undefined)),
+        );
+        await this.mediaStorage.syncContentAssets(id, [
+          ...latest.assets,
+          ...(latest.socialSlides ?? []).map((slide) => slide.source),
+        ]);
+      } else {
+        await this.media.remove(assets);
+      }
+      throw new EditorialReviewError("stale_revision");
+    }
     if (this.mediaStorage?.configured)
       await this.mediaStorage.syncContentAssets(id, [...updated.assets, ...socialSlides.map((slide) => slide.source)]);
     return updated;
