@@ -1763,6 +1763,10 @@ export class ContentManager {
         ? `weekly-news:${input.day}:feed-review-${hash}`
         : `editorial-extra:${input.day}:feed-${hash}`;
     if (current.idempotencyKey === key) return current;
+    const isEditorialLaneKey = (value: string | undefined) =>
+      /^weekly-news:\\d{4}-\\d{2}-\\d{2}:feed-review-[a-f0-9]{12}$/.test(value ?? "") ||
+      /^editorial-extra:\\d{4}-\\d{2}-\\d{2}:feed-[a-f0-9]{12}$/.test(value ?? "");
+    if (isEditorialLaneKey(current.idempotencyKey)) throw new EditorialReviewError("conflict");
     if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
       current.status !== "draft" ||
@@ -1778,7 +1782,6 @@ export class ContentManager {
       throw new EditorialReviewError("not_reviewable");
     const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicates.length) throw new DuplicateContentError(duplicates);
-    if (current.idempotencyKey) throw new EditorialReviewError("conflict");
     if (input.dayType === "normal") {
       const items = await this.store.list();
       const mainCandidateExists = items.some(
@@ -1799,6 +1802,7 @@ export class ContentManager {
       "draft",
       {
         idempotencyKey: key,
+        ...(current.idempotencyKey ? { creationIdempotencyKey: current.creationIdempotencyKey ?? current.idempotencyKey } : {}),
         editorialMetadata: { ...current.editorialMetadata, dayType: input.dayType },
       },
       input.expectedUpdatedAt,
