@@ -129,6 +129,7 @@ test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", a
     canvas: { width: 1080, height: 1920 },
     visualStyle: {
       layout: "photo-overlay",
+      coverEyebrow: "AFTERSTAGE · FIXTURE BRAND",
       palette: { background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808" },
     },
     slides: [
@@ -179,6 +180,17 @@ test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", a
     brightCopyPixels.length > 500,
     "titular, contexto, fuente y crédito deben quedar legibles en el área segura",
   );
+  let brandPixels = 0;
+  let accentPixels = 0;
+  for (let y = 260; y < 405; y++) {
+    for (let x = 70; x < 760; x++) {
+      const offset = (y * info.width + x) * info.channels;
+      if (data[offset]! > 210 && data[offset + 1]! > 205 && data[offset + 2]! > 195) brandPixels++;
+      if (data[offset]! > 80 && data[offset + 1]! < 110 && data[offset + 2]! > 180) accentPixels++;
+    }
+  }
+  assert.ok(brandPixels > 250, "el wordmark de estilo queda legible dentro del margen superior seguro");
+  assert.ok(accentPixels > 100, "el acento violeta de marca aparece junto al wordmark");
   await assert.rejects(
     () =>
       new SocialTemplateRenderer().render(template, item, {
