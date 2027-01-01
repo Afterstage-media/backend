@@ -5,6 +5,7 @@ import type {
   InstagramMetrics,
 } from "../domain/content/types.js";
 import { publicationRevisionFor } from "../domain/content/publication-events.js";
+import { isNativeEditorialItem } from "./editorial-lanes.js";
 
 export const metricKeys = [
   "reach",
@@ -25,10 +26,7 @@ const slots = [
 ] as const;
 type Slot = (typeof slots)[number]["label"];
 type Placement = "feed" | "story";
-const editorialReviewCandidate = (item: ContentItem) =>
-  /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::feed-(?:0915|1415))?|daily-news-story:\d{4}-\d{2}-\d{2}(?::(?:slot-[12]|teaser))?)$/.test(
-    item.idempotencyKey ?? "",
-  );
+const editorialReviewCandidate = (item: ContentItem) => isNativeEditorialItem(item);
 const placementFor = (item: Pick<ContentItem, "type">): Placement => (item.type === "story" ? "story" : "feed");
 const dayTypeFor = (item: ContentItem) =>
   item.editorialMetadata?.dayType ?? (item.instagramDailyExtraReason ? "extra" : undefined);

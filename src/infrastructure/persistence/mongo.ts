@@ -535,6 +535,7 @@ export class MongoContentStore implements ContentRepository {
     reviewerId: string;
     idempotencyKey: string;
     reviewedAt: string;
+    dailyStoryLaneKeys?: string[];
   }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }> {
     const current = await this.get(input.id);
     if (!current) return { status: "stale" };
@@ -576,13 +577,21 @@ export class MongoContentStore implements ContentRepository {
       visualSource: current.visualSource ?? { $exists: false },
       requiresRealPhoto: current.requiresRealPhoto ?? { $exists: false },
     };
-    const result = await this.collection.updateOne(
-      { _id: input.id, status: "draft", ...revisionSnapshot },
-      { $set: values },
-    );
-    if (result.matchedCount !== 1) return { status: "stale" };
-    const item = await this.get(input.id);
-    return item ? { status: "recorded", item } : { status: "stale" };
+    const laneKeys = input.dailyStoryLaneKeys?.length ? input.dailyStoryLaneKeys : [undefined];
+    for (const editorialLaneKey of laneKeys) {
+      try {
+        const result = await this.collection.updateOne(
+          { _id: input.id, status: "draft", ...revisionSnapshot },
+          { $set: { ...values, ...(editorialLaneKey ? { editorialLaneKey } : {}) } },
+        );
+        if (result.matchedCount !== 1) return { status: "stale" };
+        const item = await this.get(input.id);
+        return item ? { status: "recorded", item } : { status: "stale" };
+      } catch (error) {
+        if (!editorialLaneKey || (error as { code?: number }).code !== 11000) throw error;
+      }
+    }
+    return input.dailyStoryLaneKeys?.length ? { status: "conflict" } : { status: "stale" };
   }
 
   async claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean> {

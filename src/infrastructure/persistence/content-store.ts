@@ -80,6 +80,7 @@ export interface ContentRepository {
     reviewerId: string;
     idempotencyKey: string;
     reviewedAt: string;
+    dailyStoryLaneKeys?: string[];
   }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }>;
   claimInstagramRemoval(id: string, attemptId: string, staleBefore: string): Promise<boolean>;
   releaseInstagramRemoval(id: string, attemptId: string): Promise<void>;
@@ -336,6 +337,7 @@ export class ContentStore implements ContentRepository {
     reviewerId: string;
     idempotencyKey: string;
     reviewedAt: string;
+    dailyStoryLaneKeys?: string[];
   }): Promise<{ status: "recorded" | "stale" | "conflict"; item?: ContentItem }> {
     return this.serialize(async () => {
       const database = await this.read();
@@ -354,8 +356,13 @@ export class ContentStore implements ContentRepository {
       if (previous?.revision === input.expectedRevision) return { status: "conflict" };
       if (current.status !== "draft" || publicationRevisionFor(current) !== input.expectedRevision)
         return { status: "stale" };
+      const editorialLaneKey = input.dailyStoryLaneKeys?.find(
+        (key) => !database.contents.some((item) => item.id !== current.id && item.editorialLaneKey === key),
+      );
+      if (input.dailyStoryLaneKeys?.length && !editorialLaneKey) return { status: "conflict" };
       const updated = {
         ...current,
+        ...(editorialLaneKey ? { editorialLaneKey } : {}),
         ...(input.decision === "accepted" ? { status: "approved" as const } : {}),
         editorialAiReview: {
           decision: input.decision,
