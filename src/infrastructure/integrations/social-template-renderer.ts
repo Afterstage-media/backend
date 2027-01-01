@@ -93,7 +93,7 @@ export const fitTextToBox = async (
       line = "";
       lineWidth = 0;
     };
-    for (const word of value.trim().split(/\\s+/).filter(Boolean)) {
+    for (const word of value.trim().split(/\s+/).filter(Boolean)) {
       const candidate = line ? `${line} ${word}` : word;
       const candidateWidth = await measureSvgTextWidth(candidate, fontSize);
       if (candidateWidth <= maxWidth) {
