@@ -17,6 +17,13 @@ test("recognizes legacy and review-key stories as one dated editorial lane", () 
     dailyEditorialStoryLaneFor({ type: "story", editorialLaneKey: "daily-news-story:2030-04-01:accepted-slot-2" }),
     "daily-news-story:2030-04-01",
   );
+  const assigned = {
+    type: "story",
+    idempotencyKey: "afterstage-story-20300401-band-v1",
+    editorialLaneKey: "daily-news-story:2030-04-01:story-review-a1b2c3d4e5f6",
+  };
+  assert.equal(dailyEditorialStoryLaneFor(assigned), "daily-news-story:2030-04-01");
+  assert.equal(isNativeEditorialItem(assigned), true);
 });
 
 test("does not classify malformed or non-story keys as a story lane", () => {

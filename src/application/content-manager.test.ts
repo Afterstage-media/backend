@@ -1496,6 +1496,17 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
   await templates.init();
   const template = await templates.findBySlug("noticia-musical-historia");
   assert.ok(template);
+  const legacyOccupant = await manager.create({
+    type: "story",
+    title: "Story nativa histórica del primer slot",
+    summary: "Fixture ya publicado para ocupar el primer slot del día.",
+    channels: ["instagram"],
+    idempotencyKey: "daily-news-story:2026-12-30:slot-1",
+  });
+  await manager.store.update(legacyOccupant.id, {
+    status: "published",
+    remoteIds: { instagram: "fixture-legacy-slot-1" },
+  });
   const story = await manager.prepareEditorialStoryDraft(template, {
     title: "La banda anunció una fecha en Buenos Aires",
     summary: "El show será el 20 de marzo.",
@@ -1597,6 +1608,8 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
     idempotencyKey: "review:story:accept2",
   });
   assert.equal(accepted.status, "approved");
+  assert.equal(accepted.editorialLaneKey, "daily-news-story:2026-12-30:accepted-slot-2");
+  assert.equal(accepted.editorialAiReview?.revision, regenerated.revision);
   const acceptedRetry = await manager.reviewDailyEditorialCandidate({
     id: story.id,
     expectedRevision: regenerated.revision,
@@ -1606,7 +1619,16 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
     idempotencyKey: "review:story:accept2",
   });
   assert.equal(acceptedRetry.status, "approved");
-  assert.equal((await manager.publishDailyEditorialStory(story.id, "2026-12-30")).status, "published");
+  const schedulerCandidates = await manager.dailyEditorialReviewCandidates("2026-12-30");
+  const schedulerStories = schedulerCandidates
+    .filter((candidate) => candidate.type === "story" && candidate.status !== "published")
+    .slice(0, 2);
+  assert.deepEqual(
+    schedulerStories.map((candidate) => candidate.id),
+    [story.id],
+  );
+  const scheduledPublished = await manager.publishDailyEditorialStory(schedulerStories[0]!.id, "2026-12-30");
+  assert.equal(scheduledPublished.status, "published");
   assert.equal(
     (await manager.publishDailyEditorialStory(story.id, "2026-12-30")).remoteIds.instagram,
     "fixture-story-media",
@@ -1855,7 +1877,7 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
     source: "https://press.example/festival",
     sourceLabel: "Prensa",
     tags: ["música", "festivals"],
-    idempotencyKey: "daily-news-story:2026-12-30:slot-2",
+    idempotencyKey: "afterstage-story-20261230-festival-cordoba-v1",
   });
   const admittedStory = await manager.admitExistingDraftToEditorialReview({
     id: story.id,
@@ -1863,7 +1885,18 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
     dayType: "normal",
     expectedUpdatedAt: story.updatedAt,
   });
-  assert.equal(admittedStory.idempotencyKey, "daily-news-story:2026-12-30:slot-2");
+  assert.equal(admittedStory.idempotencyKey, "afterstage-story-20261230-festival-cordoba-v1");
+  assert.equal(
+    admittedStory.editorialLaneKey,
+    "daily-news-story:2026-12-30:story-review-" + createHash("sha256").update(story.id).digest("hex").slice(0, 12),
+  );
+  const admittedReplay = await manager.admitExistingDraftToEditorialReview({
+    id: story.id,
+    day: "2026-12-30",
+    dayType: "normal",
+    expectedUpdatedAt: admittedStory.updatedAt,
+  });
+  assert.equal(admittedReplay.updatedAt, admittedStory.updatedAt);
   const storyQueue = await manager.listDailyEditorialReviewQueue(50, "story");
   assert.ok(storyQueue.some((candidate) => candidate.id === story.id));
   assert.equal(
@@ -1881,10 +1914,20 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
     idempotencyKey: "review:story:slot2:accept",
   });
   assert.equal(accepted.status, "approved");
+  assert.equal(accepted.editorialAiReview?.revision, current.revision);
+  assert.equal(instagramPhotoRightsReadiness(accepted).ready, true);
   assert.ok(
     (await manager.dailyEditorialReviewCandidates("2026-12-30")).some((candidate) => candidate.id === story.id),
   );
-  assert.equal((await manager.publishDailyEditorialStory(story.id, "2026-12-30")).status, "published");
+  const schedulerCandidates = await manager.dailyEditorialReviewCandidates("2026-12-30");
+  const schedulerStories = schedulerCandidates
+    .filter((candidate) => candidate.type === "story" && candidate.status !== "published")
+    .slice(0, 2);
+  assert.deepEqual(
+    schedulerStories.map((candidate) => candidate.id),
+    [story.id],
+  );
+  assert.equal((await manager.publishDailyEditorialStory(schedulerStories[0]!.id, "2026-12-30")).status, "published");
   assert.equal(
     (await manager.publishDailyEditorialStory(story.id, "2026-12-30")).remoteIds.instagram,
     "fixture-story-slot-2",
@@ -1902,7 +1945,17 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
         source: `https://press.example/festival-${index}`,
         sourceLabel: "Prensa",
         tags: ["música", city],
-        idempotencyKey: `daily-news-story:2026-12-30:story-review-${index === 0 ? "a" : "b"}12345678901`,
+        idempotencyKey: `afterstage-story-20261230-${city.toLowerCase().replaceAll(" ", "-")}-v1`,
+      }),
+    ),
+  );
+  await Promise.all(
+    concurrentStories.map((candidate) =>
+      manager.admitExistingDraftToEditorialReview({
+        id: candidate.id,
+        day: "2026-12-30",
+        dayType: "normal",
+        expectedUpdatedAt: candidate.updatedAt,
       }),
     ),
   );

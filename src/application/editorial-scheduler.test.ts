@@ -90,4 +90,21 @@ test("offers a story reserve after rejection only while fewer than two stories a
     retryToken: "d".repeat(12),
   });
   assert.equal(rejectedDailyEditorialFallback([rejected], "2026-12-31", "story", 2), undefined);
+  assert.equal(
+    rejectedDailyEditorialFallback(
+      [
+        rejected,
+        {
+          id: "already-used-review-lane",
+          type: "story",
+          idempotencyKey: "afterstage-story-20261231-band-v1",
+          editorialLaneKey: `daily-news-story:2026-12-31:story-review-${"e".repeat(12)}`,
+        },
+      ],
+      "2026-12-31",
+      "story",
+      1,
+    ),
+    undefined,
+  );
 });
