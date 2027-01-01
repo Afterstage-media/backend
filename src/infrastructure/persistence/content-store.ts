@@ -67,6 +67,7 @@ export interface ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "creationIdempotencyKey"
         >
       >,
     expectedUpdatedAt?: string,
@@ -304,6 +305,7 @@ export class ContentStore implements ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "creationIdempotencyKey"
         >
       >,
     expectedUpdatedAt?: string,
