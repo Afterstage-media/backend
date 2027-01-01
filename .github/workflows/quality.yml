@@ -17,6 +17,10 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
+      - name: Inspect formatter output for title fixture
+        run: |
+          npx prettier --write src/infrastructure/integrations/social-template-renderer.test.ts
+          git diff -- src/infrastructure/integrations/social-template-renderer.test.ts
       - run: npm run format:check
       - run: npm run build
       - run: npm test
