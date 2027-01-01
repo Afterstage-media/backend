@@ -93,11 +93,10 @@ test("ajusta por ancho medido el titular largo y conserva palabras extensas y ac
     },
     slides: [{ titleField: "headline", bodyField: "summary", background: "#111114", accent: "#7b35ff" }],
   } as any;
-  const [rendered] = await new SocialTemplateRenderer().render(
-    template,
-    { title: headline, assets: [] } as any,
-    { headline, summary: "Un contexto breve y verificado." },
-  );
+  const [rendered] = await new SocialTemplateRenderer().render(template, { title: headline, assets: [] } as any, {
+    headline,
+    summary: "Un contexto breve y verificado.",
+  });
   assert.ok(rendered);
   const metadata = await sharp(rendered.buffer).metadata();
   assert.equal(metadata.width, 1080);
