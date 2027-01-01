@@ -482,9 +482,10 @@ export class ContentManager {
     if (dailyStoryCount >= 2) return;
     const feed = items.find(
       (item) =>
-        [`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
-          item.idempotencyKey ?? "",
-        ) &&
+        ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
+          editorialLaneKeyFor(item) ?? "",
+        ) ||
+          new RegExp("^weekly-news:" + day + ":feed-review-[a-f0-9]{12}$").test(editorialLaneKeyFor(item) ?? "")) &&
         item.type === "carousel" &&
         item.status === "published" &&
         Boolean(item.remoteIds.instagram || item.publishedMediaId) &&
