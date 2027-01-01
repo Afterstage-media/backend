@@ -62,6 +62,7 @@ export interface ContentRepository {
           | "instagramRemovalAttempt"
         >
       >,
+    expectedUpdatedAt?: string,
   ): Promise<ContentItem | undefined>;
   recordEditorialAiReview(input: {
     id: string;
@@ -290,10 +291,16 @@ export class ContentStore implements ContentRepository {
           | "instagramRemovalAttempt"
         >
       >,
+    expectedUpdatedAt?: string,
   ): Promise<ContentItem | undefined> {
     return this.serialize(async () => {
       const database = await this.read();
-      const index = database.contents.findIndex((item) => item.id === id && item.status === expectedStatus);
+      const index = database.contents.findIndex(
+        (item) =>
+          item.id === id &&
+          item.status === expectedStatus &&
+          (!expectedUpdatedAt || item.updatedAt === expectedUpdatedAt),
+      );
       if (index < 0) return undefined;
       const current = database.contents[index]!;
       const updated: ContentItem = withPublicationReadyEvent({

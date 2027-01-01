@@ -502,13 +502,17 @@ export class MongoContentStore implements ContentRepository {
           | "instagramRemovalAttempt"
         >
       >,
+    expectedUpdatedAt?: string,
   ): Promise<ContentItem | undefined> {
     const values = cleanPatch({
       ...patch,
       ...(patch.title ? { slug: slugify(patch.title) } : {}),
       updatedAt: timestamps(),
     });
-    const result = await this.collection.updateOne({ _id: id, status: expectedStatus }, { $set: values });
+    const result = await this.collection.updateOne(
+      { _id: id, status: expectedStatus, ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}) },
+      { $set: values },
+    );
     return result.matchedCount === 1 ? this.get(id) : undefined;
   }
 

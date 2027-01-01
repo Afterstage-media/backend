@@ -217,6 +217,9 @@ test("expone contratos de salida como objetos y aplica filtros, límites y roles
     assert.deepEqual(
       tools.tools.map((tool) => tool.name).sort(),
       [
+        "incorporar_borrador_revision_ia",
+        "preparar_borrador_instagram_revision_ia",
+        "revisar_derechos_foto_ia_instagram",
         "obtener_catalogo_editorial",
         "configurar_fuente_editorial",
         "actualizar_radar_editorial",
@@ -1224,6 +1227,9 @@ test("filtra las tools expuestas según los roles del usuario", async () => {
     assert.deepEqual(
       tools.tools.map((tool) => tool.name).sort(),
       [
+        "incorporar_borrador_revision_ia",
+        "preparar_borrador_instagram_revision_ia",
+        "revisar_derechos_foto_ia_instagram",
         "analizar_novedades_gemini",
         "crear_copy_gemini",
         "crear_paquete_novedad_gemini",

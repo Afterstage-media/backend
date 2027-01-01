@@ -75,6 +75,8 @@ export const photoRightsSchema = photoRightsInputSchema.extend({
     .object({
       status: z.enum(["pending", "approved", "rejected"]).default("pending"),
       reviewedBy: z.string().optional(),
+      reviewerKind: z.enum(["human", "ai"]).optional(),
+      idempotencyKey: z.string().trim().min(8).max(128).optional(),
       reviewedAt: z.string().datetime().optional(),
       relevanceNotes: z.string().max(1000).optional(),
       isAuthenticPhotoVerified: z.boolean().optional(),
