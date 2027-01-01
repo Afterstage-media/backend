@@ -114,8 +114,10 @@ test("emite tokens OAuth por usuario, cliente y scope sin credenciales en entorn
   assert.deepEqual(grants[0]?.scopes, ["capabilities:role-derived"]);
   user.roles = ["auditor"];
   const refreshedRole = await provider.verifyAccessToken(tokens.access_token);
-  assert.ok(refreshedRole.extra?.grantedTools?.includes("listar_notas"));
-  assert.ok(!refreshedRole.extra?.grantedTools?.includes("crear_nota"));
+  const refreshedTools = refreshedRole.extra?.grantedTools;
+  assert.ok(Array.isArray(refreshedTools));
+  assert.ok(refreshedTools.includes("listar_notas"));
+  assert.ok(!refreshedTools.includes("crear_nota"));
   assert.deepEqual(refreshedRole.extra?.roles, ["auditor"]);
   assert.equal(await store.revokeAccessGrant(user.id, grants[0]!.id), true);
   await assert.rejects(() => provider.verifyAccessToken(tokens.access_token), /access token no es válido/);
