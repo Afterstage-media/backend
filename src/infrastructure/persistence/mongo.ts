@@ -327,6 +327,7 @@ export class MongoContentStore implements ContentRepository {
       this.collection.createIndex({ slug: 1 }, { unique: true }),
       this.collection.createIndex({ scheduledAt: 1, status: 1 }),
       this.collection.createIndex({ idempotencyKey: 1 }, { unique: true, sparse: true }),
+      this.collection.createIndex({ creationIdempotencyKey: 1 }, { unique: true, sparse: true }),
       this.collection.createIndex({ "publicationEvents.name": 1, _id: 1 }),
       this.instagramAccountObservations.createIndex({ fetchedAt: 1 }),
       this.instagramRepostOperations.createIndex(
@@ -405,7 +406,7 @@ export class MongoContentStore implements ContentRepository {
   }
 
   async findByIdempotencyKey(key: string): Promise<ContentItem | undefined> {
-    const document = await this.collection.findOne({ idempotencyKey: key });
+    const document = await this.collection.findOne({ $or: [{ idempotencyKey: key }, { creationIdempotencyKey: key }] });
     return document ? this.fromDocument(document) : undefined;
   }
 
@@ -504,6 +505,7 @@ export class MongoContentStore implements ContentRepository {
           | "editorialAiReview"
           | "socialRenderExpectedUpdatedAt"
           | "socialRenderSourceFingerprint"
+          | "creationIdempotencyKey"
         >
       >,
     expectedUpdatedAt?: string,
