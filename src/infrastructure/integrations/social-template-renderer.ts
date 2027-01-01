@@ -207,19 +207,34 @@ export class SocialTemplateRenderer {
           throw new Error("La foto supera el límite de 8 MiB para generar la plantilla");
         const bytes = await readBounded(response, 8 * 1024 * 1024);
         const normalized = await sharp(bytes)
-          .resize(template.canvas.width, template.canvas.height, { fit: "cover" })
+          .rotate()
+          .resize(template.canvas.width, template.canvas.height, { fit: "cover", position: sharp.strategy.attention })
           .jpeg()
           .toBuffer();
-        imageLayer = `<image href="data:image/jpeg;base64,${normalized.toString("base64")}" x="0" y="0" width="${template.canvas.width}" height="${template.canvas.height}" preserveAspectRatio="xMidYMid slice"/><rect width="100%" height="100%" fill="#111111" opacity="0.56"/>`;
+        const overlayColor = template.visualStyle.palette.overlay;
+        const overlay =
+          template.visualStyle.layout === "photo-overlay"
+            ? `<defs><linearGradient id="story-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${overlayColor}" stop-opacity="0.08"/><stop offset="42%" stop-color="${overlayColor}" stop-opacity="0.08"/><stop offset="100%" stop-color="${overlayColor}" stop-opacity="0.82"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#story-shade)"/>`
+            : `<rect width="100%" height="100%" fill="${overlayColor}" opacity="0.56"/>`;
+        imageLayer = `<image href="data:image/jpeg;base64,${normalized.toString("base64")}" x="0" y="0" width="${template.canvas.width}" height="${template.canvas.height}" preserveAspectRatio="xMidYMid slice"/>${overlay}`;
       }
       const { width, height } = template.canvas;
       const titleFont = title.length > 52 ? 62 : title.length > 30 ? 76 : 94;
-      const titleTop = 390;
-      const bodyTop = Math.round(height * 0.72);
-      const titleLayout = await fitTextToBox(title || item.title, width - 160, bodyTop - titleTop - 40, titleFont);
+      const photoOverlay =
+        template.outputType === "story" && template.visualStyle.layout === "photo-overlay" && Boolean(imageLayer);
+      const titleTop = photoOverlay ? Math.round(height * 0.64) : 390;
+      const bodyTop = photoOverlay ? Math.round(height * 0.82) : Math.round(height * 0.72);
+      const textLeft = 80;
+      const titleLayout = await fitTextToBox(
+        title || item.title,
+        width - 160,
+        bodyTop - titleTop - 40,
+        photoOverlay ? Math.min(titleFont, 76) : titleFont,
+        46,
+      );
       const primaryTextColor = imageLayer ? "#ffffff" : template.visualStyle.palette.foreground;
       const secondaryTextColor = primaryTextColor;
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/><text x="80" y="240" font-family="Arial,sans-serif" font-size="32" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${svgTextLines(titleLayout.lines, 80, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgText(body, 80, Math.round(height * 0.72), 36, 48, secondaryTextColor, 500, 46, 4)}<text x="80" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text></svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}${photoOverlay ? "" : `<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/>`}<text x="${textLeft}" y="${photoOverlay ? 145 : 240}" font-family="Arial,sans-serif" font-size="${photoOverlay ? 26 : 32}" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${svgTextLines(titleLayout.lines, textLeft, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgText(body, textLeft, bodyTop, photoOverlay ? 30 : 36, photoOverlay ? 38 : 48, secondaryTextColor, 500, photoOverlay ? 48 : 46, photoOverlay ? 2 : 4)}<text x="${textLeft}" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text></svg>`;
       const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
       assets.push({ buffer, altText: `${item.title} — diapositiva ${index + 1}`, credit: item.photographer || "" });
     }

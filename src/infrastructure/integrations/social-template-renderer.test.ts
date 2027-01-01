@@ -103,3 +103,67 @@ test("ajusta por ancho medido el titular largo y conserva palabras extensas y ac
   assert.equal(metadata.height, 1350);
   assert.equal(metadata.format, "png");
 });
+
+test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", async (context) => {
+  const previousFetch = globalThis.fetch;
+  const previousBase = process.env.MEDIA_PUBLIC_BASE_URL;
+  process.env.MEDIA_PUBLIC_BASE_URL = "https://afterstage.test/media";
+  const portrait = await sharp({
+    create: { width: 720, height: 1280, channels: 3, background: "#d12a4b" },
+  })
+    .png()
+    .toBuffer();
+  globalThis.fetch = (async () =>
+    new Response(portrait, {
+      headers: { "content-type": "image/png", "content-length": String(portrait.length) },
+    })) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = previousFetch;
+    if (previousBase === undefined) delete process.env.MEDIA_PUBLIC_BASE_URL;
+    else process.env.MEDIA_PUBLIC_BASE_URL = previousBase;
+  });
+  const template = {
+    slug: "noticia-musical-historia",
+    outputType: "story",
+    artworkSvg: "",
+    canvas: { width: 1080, height: 1920 },
+    visualStyle: {
+      layout: "photo-overlay",
+      palette: { background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808" },
+    },
+    slides: [
+      {
+        eyebrow: "NOVEDAD MUSICAL",
+        titleField: "headline",
+        bodyField: "body",
+        background: "#111114",
+        accent: "#7b35ff",
+      },
+    ],
+  } as any;
+  const item = {
+    title: "Una noticia musical",
+    photographer: "Foto Fixture",
+    assets: [{ url: "https://afterstage.test/media/portrait.png", mediaType: "image", altText: "Retrato de fixture" }],
+  } as any;
+  const [rendered] = await new SocialTemplateRenderer().render(template, item, {
+    headline: "Banda Aurora anuncia un nuevo disco",
+    body: "La banda confirmó el lanzamiento para este año.",
+  });
+  assert.ok(rendered);
+  const metadata = await sharp(rendered.buffer).metadata();
+  assert.equal(metadata.width, 1080);
+  assert.equal(metadata.height, 1920);
+  const { data, info } = await sharp(rendered.buffer).raw().toBuffer({ resolveWithObject: true });
+  const photoColorAtTop = data.slice(
+    (300 * info.width + 540) * info.channels,
+    (300 * info.width + 540) * info.channels + 3,
+  );
+  const photoColorAtMiddle = data.slice(
+    (900 * info.width + 540) * info.channels,
+    (900 * info.width + 540) * info.channels + 3,
+  );
+  assert.ok(photoColorAtTop[0]! > 150 && photoColorAtTop[1]! < 80, "la foto debe llenar la zona superior");
+  assert.ok(photoColorAtMiddle[0]! > 100 && photoColorAtMiddle[1]! < 100, "la foto debe seguir visible al centro");
+  assert.equal(rendered.credit, "Foto Fixture");
+});

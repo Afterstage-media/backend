@@ -287,7 +287,7 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
     slug: "noticia-musical-historia",
     name: "Noticia musical · historia",
     description: "Historia vertical con una novedad musical, contexto breve y fuente.",
-    guidanceVersion: 1,
+    guidanceVersion: 2,
     editorialGuidance: {
       purpose: "Compartir una noticia musical breve, verificable y fácil de leer en una historia.",
       angle: "Una novedad concreta por placa; sumar una línea de contexto solo si aporta.",
@@ -306,10 +306,10 @@ export const starterSocialTemplates: SocialTemplateInput[] = [
     visualStyle: {
       id: "afterstage-news-story",
       name: "Novedad vertical",
-      description: "Placa tipográfica vertical en blanco roto, carbón y violeta.",
-      layout: "type-poster",
+      description: "Foto a sangre con contraste carbón, texto breve y acento violeta.",
+      layout: "photo-overlay",
       coverEyebrow: "AFTERSTAGE · MÚSICA",
-      palette: { background: "#f1f0ec", foreground: "#19191d", accent: "#7b35ff", overlay: "#080808" },
+      palette: { background: "#111114", foreground: "#f4f0e8", accent: "#7b35ff", overlay: "#080808" },
     },
     channels: ["instagram"],
     status: "published",

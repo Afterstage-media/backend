@@ -1610,6 +1610,9 @@ export class ContentManager {
     expectedUpdatedAt: string,
   ): Promise<ContentItem> {
     const current = await this.required(id);
+    if ((current.type === "story") !== (template.outputType === "story")) {
+      throw new Error("Elegí una plantilla publicada del mismo formato que el borrador");
+    }
     if (current.socialRenderedAt) {
       const exactReplay =
         current.socialTemplateId === template.id &&
@@ -1635,7 +1638,8 @@ export class ContentManager {
     if (
       template.status !== "published" ||
       !template.channels.includes("instagram") ||
-      !["post", "carousel"].includes(template.outputType) ||
+      !["post", "carousel", "story"].includes(template.outputType) ||
+      (current.type === "story") !== (template.outputType === "story") ||
       template.artworkSvg ||
       !template.slides.length
     )
@@ -1710,7 +1714,7 @@ export class ContentManager {
       id,
       "draft",
       {
-        type: template.outputType,
+        type: current.type,
         assets,
         socialSlides,
         editorialAiReview: undefined,
