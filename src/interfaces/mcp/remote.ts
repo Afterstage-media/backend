@@ -152,7 +152,8 @@ const authFromExtra = (extra: McpExtra, scope: McpScope, allowedRoles?: readonly
     : [];
   if (
     (!scopes.includes(scope) && !scopes.includes("capabilities:role-derived")) ||
-    !canUseScope({ roles: roleValues, permissions }, scope)
+    !canUseScope({ roles: roleValues, permissions }, scope) &&
+    !(scope === "agenda:read" && roles.includes("editor") && allowedRoles?.includes("editor"))
   )
     throw new Error(`Se requiere acceso vigente a ${scope}`);
   const userId = typeof authInfo.extra?.userId === "string" ? authInfo.extra.userId : "";
