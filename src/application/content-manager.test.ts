@@ -2221,12 +2221,17 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     name: "Story fixture",
     outputType: "story",
     canvas: { width: 1080, height: 1920 },
+    fields: [...template.fields, { key: "source", label: "Fuente", required: true, maxLength: 150 }],
     visualStyle: { ...template.visualStyle, layout: "photo-overlay" },
   };
   const storyPreview = await manager.prepareExistingInstagramDraft(
     storyOriginal.id,
     storyTemplate,
-    { headline: "Luz Sintética anuncia un disco", body: "La banda confirmó el lanzamiento." },
+    {
+      headline: "Luz Sintética anuncia un disco",
+      body: "La banda confirmó el lanzamiento.",
+      source: "Prensa oficial de Luz Sintética",
+    },
     storyBefore.updatedAt,
   );
   assert.equal(storyPreview.id, storyOriginal.id);
@@ -2238,10 +2243,38 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   const storyReplay = await manager.prepareExistingInstagramDraft(
     storyOriginal.id,
     storyTemplate,
-    { headline: "Luz Sintética anuncia un disco", body: "La banda confirmó el lanzamiento." },
+    {
+      headline: "Luz Sintética anuncia un disco",
+      body: "La banda confirmó el lanzamiento.",
+      source: "Prensa oficial de Luz Sintética",
+    },
     storyBefore.updatedAt,
   );
   assert.equal(storyReplay.updatedAt, storyPreview.updatedAt);
+  const secondStoryPreview = await manager.prepareExistingInstagramDraft(
+    storyOriginal.id,
+    storyTemplate,
+    {
+      headline: "Luz Sintética confirma la fecha del nuevo disco",
+      body: "El lanzamiento será el 7 de marzo. La banda también compartió detalles de la edición física.",
+      source: "Comunicado oficial de Luz Sintética",
+    },
+    storyPreview.updatedAt,
+  );
+  assert.equal(secondStoryPreview.id, storyOriginal.id);
+  assert.equal(secondStoryPreview.status, "draft");
+  assert.notEqual(secondStoryPreview.updatedAt, storyPreview.updatedAt);
+  assert.equal(secondStoryPreview.socialTemplateData?.source, "Comunicado oficial de Luz Sintética");
+  await assert.rejects(
+    () =>
+      manager.prepareExistingInstagramDraft(
+        storyOriginal.id,
+        storyTemplate,
+        { headline: "Dato obsoleto", body: "Texto de otra revisión.", source: "Fuente fixture" },
+        storyBefore.updatedAt,
+      ),
+    (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
+  );
   const storyRights = await reviewRights(storyOriginal.id, "Luz Sintética");
   const storyAdmitted = await manager.admitExistingDraftToEditorialReview({
     id: storyOriginal.id,
@@ -2256,7 +2289,11 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   const rerenderedStory = await manager.prepareExistingInstagramDraft(
     storyOriginal.id,
     storyTemplate,
-    { headline: "Luz Sintética confirma el nuevo disco", body: "El título fue confirmado por la banda." },
+    {
+      headline: "Luz Sintética confirma el nuevo disco",
+      body: "El título fue confirmado por la banda.",
+      source: "Comunicado oficial de Luz Sintética",
+    },
     editedStory.updatedAt,
   );
   assert.equal(rerenderedStory.type, "story");
@@ -2368,7 +2405,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
         { headline: "Contenido diferente", body: "Otra decisión para la misma clave." },
         editedDraft.updatedAt,
       ),
-    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+    (error) => error instanceof EditorialReviewError && error.reason === "stale_revision",
   );
   await assert.rejects(
     () =>

@@ -1619,12 +1619,10 @@ export class ContentManager {
         JSON.stringify(current.socialTemplateData ?? {}) === JSON.stringify(data) &&
         current.socialRenderExpectedUpdatedAt === expectedUpdatedAt;
       if (exactReplay) return current;
-      if (current.socialRenderSourceFingerprint === instagramDraftSourceFingerprint(current)) {
-        throw new EditorialReviewError(
-          expectedUpdatedAt === current.socialRenderExpectedUpdatedAt ? "conflict" : "stale_revision",
-        );
-      }
     }
+    // The current revision explicitly authorizes a new render, even when only template data changed.
+    // Exact replays above are idempotent; old revisions remain stale and concurrent saves still race on CAS.
+    if (current.updatedAt !== expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
       current.status !== "draft" ||
       current.channels.length !== 1 ||
@@ -1634,7 +1632,6 @@ export class ContentManager {
       current.containerId
     )
       throw new EditorialReviewError("not_reviewable");
-    if (current.updatedAt !== expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
       template.status !== "published" ||
       !template.channels.includes("instagram") ||

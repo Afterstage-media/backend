@@ -147,8 +147,10 @@ test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", a
     assets: [{ url: "https://afterstage.test/media/portrait.png", mediaType: "image", altText: "Retrato de fixture" }],
   } as any;
   const [rendered] = await new SocialTemplateRenderer().render(template, item, {
-    headline: "Banda Aurora anuncia un nuevo disco",
-    body: "La banda confirmó el lanzamiento para este año.",
+    headline:
+      "Banda Aurora confirma una edición especial de su nuevo disco para celebrar una década de carrera musical",
+    body: "La banda confirmó que el lanzamiento será el 7 de marzo e incluirá canciones nuevas, material de archivo y una edición física especial para sus seguidores.",
+    source: "Comunicado oficial de Banda Aurora publicado por su sello discográfico el 7 de enero.",
   });
   assert.ok(rendered);
   const metadata = await sharp(rendered.buffer).metadata();
@@ -166,4 +168,23 @@ test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", a
   assert.ok(photoColorAtTop[0]! > 150 && photoColorAtTop[1]! < 80, "la foto debe llenar la zona superior");
   assert.ok(photoColorAtMiddle[0]! > 100 && photoColorAtMiddle[1]! < 100, "la foto debe seguir visible al centro");
   assert.equal(rendered.credit, "Foto Fixture");
+  const brightCopyPixels = [];
+  for (let y = 1050; y < 1740; y++) {
+    for (let x = 70; x < 1010; x++) {
+      const offset = (y * info.width + x) * info.channels;
+      if (data[offset]! > 210 && data[offset + 1]! > 205 && data[offset + 2]! > 195) brightCopyPixels.push(1);
+    }
+  }
+  assert.ok(
+    brightCopyPixels.length > 500,
+    "titular, contexto, fuente y crédito deben quedar legibles en el área segura",
+  );
+  await assert.rejects(
+    () =>
+      new SocialTemplateRenderer().render(template, item, {
+        headline: "Titular con fuente ausente",
+        body: "Contexto",
+      }),
+    /Completá la fuente para que aparezca en la historia/,
+  );
 });

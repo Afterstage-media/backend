@@ -222,19 +222,44 @@ export class SocialTemplateRenderer {
       const titleFont = title.length > 52 ? 62 : title.length > 30 ? 76 : 94;
       const photoOverlay =
         template.outputType === "story" && template.visualStyle.layout === "photo-overlay" && Boolean(imageLayer);
-      const titleTop = photoOverlay ? Math.round(height * 0.64) : 390;
-      const bodyTop = photoOverlay ? Math.round(height * 0.82) : Math.round(height * 0.72);
       const textLeft = 80;
-      const titleLayout = await fitTextToBox(
-        title || item.title,
-        width - 160,
-        bodyTop - titleTop - 40,
-        photoOverlay ? Math.min(titleFont, 76) : titleFont,
-        46,
-      );
       const primaryTextColor = imageLayer ? "#ffffff" : template.visualStyle.palette.foreground;
       const secondaryTextColor = primaryTextColor;
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}${photoOverlay ? "" : `<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/>`}<text x="${textLeft}" y="${photoOverlay ? 145 : 240}" font-family="Arial,sans-serif" font-size="${photoOverlay ? 26 : 32}" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${svgTextLines(titleLayout.lines, textLeft, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgText(body, textLeft, bodyTop, photoOverlay ? 30 : 36, photoOverlay ? 38 : 48, secondaryTextColor, 500, photoOverlay ? 48 : 46, photoOverlay ? 2 : 4)}<text x="${textLeft}" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text></svg>`;
+      let storyCopy = "";
+      if (photoOverlay) {
+        const titleTop = Math.round(height * 0.52);
+        const titleLayout = await fitTextToBox(title || item.title, width - 160, 245, 72, 30);
+        const bodyTop = titleTop + titleLayout.lines.length * titleLayout.lineHeight + 24;
+        let bodyLayout: FittedTextLayout = { lines: [], widths: [], fontSize: 24, lineHeight: 38, maxLines: 0 };
+        if (body) bodyLayout = await fitTextToBox(body, width - 160, 190, 30, 20);
+        const source = String(data.source ?? "").trim();
+        if (!source) throw new Error("Completá la fuente para que aparezca en la historia");
+        const sourceTop = bodyTop + bodyLayout.lines.length * bodyLayout.lineHeight + 22;
+        const credit = String(photo?.credit || item.photographer || "").trim();
+        const sourceAvailable = Math.min(150, Math.round(height * 0.86) - sourceTop - (credit ? 62 : 0));
+        if (sourceAvailable < 42)
+          throw new Error("El titular y el contexto no dejan espacio seguro para mostrar la fuente");
+        const sourceLayout = await fitTextToBox(`FUENTE · ${source}`, width - 160, sourceAvailable, 23, 18);
+        const creditTop = sourceTop + sourceLayout.lines.length * sourceLayout.lineHeight + 14;
+        let creditLayout: FittedTextLayout | undefined;
+        if (credit) {
+          const creditAvailable = Math.round(height * 0.9) - creditTop;
+          if (creditAvailable < 38) throw new Error("El titular, contexto y fuente no dejan espacio para el crédito");
+          creditLayout = await fitTextToBox(`FOTO · ${credit}`, width - 160, creditAvailable, 21, 18);
+        }
+        const copyBottom = creditLayout
+          ? creditTop + creditLayout.lines.length * creditLayout.lineHeight
+          : sourceTop + sourceLayout.lines.length * sourceLayout.lineHeight;
+        if (copyBottom > height * 0.9)
+          throw new Error("El texto de la historia supera el área segura; acortá el titular, contexto o fuente");
+        storyCopy = `${svgTextLines(titleLayout.lines, textLeft, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgTextLines(bodyLayout.lines, textLeft, bodyTop, bodyLayout.fontSize, bodyLayout.lineHeight, secondaryTextColor, 500)}${svgTextLines(sourceLayout.lines, textLeft, sourceTop, sourceLayout.fontSize, sourceLayout.lineHeight, primaryTextColor, 600)}${creditLayout ? svgTextLines(creditLayout.lines, textLeft, creditTop, creditLayout.fontSize, creditLayout.lineHeight, primaryTextColor, 600) : ""}`;
+      } else {
+        const titleTop = 390;
+        const bodyTop = Math.round(height * 0.72);
+        const titleLayout = await fitTextToBox(title || item.title, width - 160, bodyTop - titleTop - 40, titleFont);
+        storyCopy = `${svgTextLines(titleLayout.lines, textLeft, titleTop, titleLayout.fontSize, titleLayout.lineHeight, primaryTextColor, 900)}${svgText(body, textLeft, bodyTop, 36, 48, secondaryTextColor, 500, 46, 4)}`;
+      }
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${slide.background}"/>${imageLayer}${photoOverlay ? "" : `<rect x="54" y="54" width="${width - 108}" height="${height - 108}" fill="none" stroke="${slide.accent}" stroke-width="8"/><path d="M80 170h150" stroke="${slide.accent}" stroke-width="18"/>`}<text x="${textLeft}" y="${photoOverlay ? 320 : 240}" font-family="Arial,sans-serif" font-size="${photoOverlay ? 26 : 32}" font-weight="700" letter-spacing="5" fill="${primaryTextColor}">${xml(slide.eyebrow || "AFTERSTAGE")}</text>${storyCopy}${photoOverlay ? "" : `<text x="${textLeft}" y="${height - 92}" font-family="Arial,sans-serif" font-size="28" font-weight="700" letter-spacing="3" fill="${primaryTextColor}">AFTERSTAGE  ·  ${String(index + 1).padStart(2, "0")}/${String(template.slides.length).padStart(2, "0")}</text>`}</svg>`;
       const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
       assets.push({ buffer, altText: `${item.title} — diapositiva ${index + 1}`, credit: item.photographer || "" });
     }
