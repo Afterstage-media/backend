@@ -21,58 +21,37 @@ test("instagram:delete sigue el acceso web de admin y permiso explícito para ot
 
 test("MCP deriva capacidades globales desde el rol vigente", () => {
   const scope = ["capabilities:role-derived"];
-  assert.equal(
-    canUseTool({ roles: ["admin"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
-    true,
-  );
-  assert.equal(
-    canUseTool({ roles: ["editor"], permissions: [] }, scope, "crear_nota"),
-    true,
-  );
-  assert.equal(
-    canUseTool({ roles: ["editor"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
-    false,
-  );
-  assert.equal(
-    canUseTool({ roles: ["auditor"], permissions: [] }, scope, "listar_notas"),
-    true,
-  );
-  assert.equal(
-    canUseTool({ roles: ["auditor"], permissions: [] }, scope, "crear_nota"),
-    false,
-  );
-  assert.equal(
-    canUseTool({ roles: ["social"], permissions: [] }, scope, "eliminar_publicacion_instagram"),
-    false,
-  );
-  assert.equal(
-    canUseTool(
-      { roles: ["social"], permissions: ["instagram:delete"] },
-      scope,
-      "eliminar_publicacion_instagram",
-    ),
-    true,
-  );
-  assert.equal(
-    canUseTool({ roles: ["admin"], permissions: [] }, scope, "crear_nota", ["listar_notas"]),
-    false,
+  const admin: Parameters<typeof canUseTool>[0] = { roles: ["admin"], permissions: [] };
+  const editor: Parameters<typeof canUseTool>[0] = { roles: ["editor"], permissions: [] };
+  const auditor: Parameters<typeof canUseTool>[0] = { roles: ["auditor"], permissions: [] };
+  const social: Parameters<typeof canUseTool>[0] = { roles: ["social"], permissions: [] };
+  const socialWithDelete: Parameters<typeof canUseTool>[0] = {
+    roles: ["social"],
+    permissions: ["instagram:delete"],
+  };
+
+  assert.deepEqual(
+    [
+      canUseTool(admin, scope, "eliminar_publicacion_instagram"),
+      canUseTool(editor, scope, "crear_nota"),
+      canUseTool(editor, scope, "eliminar_publicacion_instagram"),
+      canUseTool(auditor, scope, "listar_notas"),
+      canUseTool(auditor, scope, "crear_nota"),
+      canUseTool(social, scope, "eliminar_publicacion_instagram"),
+      canUseTool(socialWithDelete, scope, "eliminar_publicacion_instagram"),
+      canUseTool(admin, scope, "crear_nota", ["listar_notas"]),
+    ],
+    [true, true, false, true, false, false, true, false],
   );
 
   toolScopes.future_role_derived_test_tool = ["notes:write"];
   try {
-    assert.equal(
-      canUseTool({ roles: ["editor"], permissions: [] }, scope, "future_role_derived_test_tool"),
-      true,
-    );
-    assert.equal(
-      canUseTool({ roles: ["auditor"], permissions: [] }, scope, "future_role_derived_test_tool"),
-      false,
-    );
+    assert.equal(canUseTool(editor, scope, "future_role_derived_test_tool"), true);
+    assert.equal(canUseTool(auditor, scope, "future_role_derived_test_tool"), false);
   } finally {
     delete toolScopes.future_role_derived_test_tool;
   }
 });
-
 test("UI y MCP aplican permisos vigentes por workspace y límites del grant", async (context) => {
   const previous = {
     workspace: process.env.AFTERSTAGE_WORKSPACE_ID,
