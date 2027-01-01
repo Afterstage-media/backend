@@ -1767,7 +1767,7 @@ export class ContentManager {
     const hash = createHash("sha256").update(current.id).digest("hex").slice(0, 12);
     const isStory = current.type === "story";
     const key = isStory
-      ? current.idempotencyKey
+      ? (current.editorialLaneKey ?? `daily-news-story:${input.day}:story-review-${hash}`)
       : input.dayType === "normal"
         ? `weekly-news:${input.day}:feed-review-${hash}`
         : `editorial-extra:${input.day}:feed-${hash}`;
@@ -1779,7 +1779,11 @@ export class ContentManager {
     if (
       current.status !== "draft" ||
       (isStory &&
-        (input.dayType !== "normal" || dailyEditorialStoryLaneFor(current) !== `daily-news-story:${input.day}`)) ||
+        (input.dayType !== "normal" ||
+          (current.editorialLaneKey && dailyEditorialStoryLaneFor(current) !== `daily-news-story:${input.day}`) ||
+          (!current.editorialLaneKey &&
+            dailyEditorialStoryLaneFor(current) !== undefined &&
+            dailyEditorialStoryLaneFor(current) !== `daily-news-story:${input.day}`))) ||
       current.channels.length !== 1 ||
       current.channels[0] !== "instagram" ||
       !current.socialRenderedAt ||
@@ -1789,8 +1793,7 @@ export class ContentManager {
       current.publishedMediaId
     )
       throw new EditorialReviewError("not_reviewable");
-    if (current.idempotencyKey === key && (!current.editorialLaneKey || dailyEditorialStoryLaneFor(current)))
-      return current;
+    if (current.editorialLaneKey === key) return current;
     const duplicates = detectDuplicates(current, await this.store.list(), current.id, 0.72);
     if (duplicates.length) throw new DuplicateContentError(duplicates);
     if (input.dayType === "normal") {
@@ -2201,7 +2204,11 @@ export class ContentManager {
       if (otherDailyStories.length >= 2) throw new EditorialReviewError("conflict");
       const occupiedSlots = new Set(
         otherDailyStories
-          .map((item) => item.editorialLaneKey?.match(/:accepted-slot-([12])$/)?.[1])
+          .map((item) => {
+            const laneSlot = item.editorialLaneKey?.match(/:accepted-slot-([12])$/)?.[1];
+            const legacySlot = item.idempotencyKey?.match(/:slot-([12])$/)?.[1];
+            return laneSlot ?? legacySlot;
+          })
           .filter((slot): slot is string => Boolean(slot)),
       );
       const availableSlots = ["1", "2"].filter((slot) => !occupiedSlots.has(slot));
