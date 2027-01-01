@@ -138,8 +138,6 @@ export const contentInputSchema = z.object({
   socialTemplateVersion: z.number().int().positive().optional(),
   socialTemplateData: z.record(z.string(), z.string().max(500)).optional(),
   socialRenderedAt: z.string().datetime().nullable().optional(),
-  socialRenderExpectedUpdatedAt: z.string().datetime().optional(),
-  socialRenderSourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   visualSource: z.enum(["brand_graphic", "photograph"]).optional(),
   editorialMetadata: editorialMetadataSchema.optional(),
   requiresRealPhoto: z.boolean().optional(),
@@ -176,6 +174,8 @@ export type ContentStatus = (typeof contentStatuses)[number];
 export type Channel = (typeof channels)[number];
 
 export type ContentItem = ContentInput & {
+  socialRenderExpectedUpdatedAt?: string;
+  socialRenderSourceFingerprint?: string;
   id: string;
   slug: string;
   createdAt: string;
