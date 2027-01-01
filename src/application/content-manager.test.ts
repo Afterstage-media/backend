@@ -2305,9 +2305,24 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     expectedUpdatedAt: keyedRightsReady.updatedAt,
   });
   const keyedHash = createHash("sha256").update(keyedInitial.id).digest("hex").slice(0, 12);
-  assert.equal(keyedAdmitted.idempotencyKey, "weekly-news:2030-04-04:feed-review-" + keyedHash);
-  assert.equal(keyedAdmitted.creationIdempotencyKey, "fixture-existing-create-key");
+  assert.equal(keyedAdmitted.idempotencyKey, "fixture-existing-create-key");
+  assert.equal(keyedAdmitted.editorialLaneKey, "weekly-news:2030-04-04:feed-review-" + keyedHash);
   assert.equal((await manager.store.findByIdempotencyKey("fixture-existing-create-key"))?.id, keyedInitial.id);
+  assert.ok((await manager.listDailyEditorialReviewQueue()).some((entry) => entry.id === keyedInitial.id));
+  const legacyKeyDraftInitial = await makeDraft("Legado de fixture");
+  const legacyKeyDraft = await manager.update(legacyKeyDraftInitial.id, {
+    idempotencyKey: "weekly-news:2030-04-05",
+  });
+  await assert.rejects(
+    () =>
+      manager.admitExistingDraftToEditorialReview({
+        id: legacyKeyDraft.id,
+        day: "2030-04-06",
+        dayType: "normal",
+        expectedUpdatedAt: legacyKeyDraft.updatedAt,
+      }),
+    (error) => error instanceof EditorialReviewError && error.reason === "conflict",
+  );
   assert.equal(
     (
       await manager.admitExistingDraftToEditorialReview({
