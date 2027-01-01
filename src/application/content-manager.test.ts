@@ -2289,9 +2289,7 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
   const rightsReviewed = await reviewRights(normalDraft.id, "Banda Aurora");
   assert.equal(rightsReviewed.status, "draft");
   const keyedInitial = await makeDraft("Río Sintético");
-  const keyedDraft = await manager.update(keyedInitial.id, {
-    idempotencyKey: "fixture-existing-create-key",
-  });
+  const keyedDraft = await manager.update(keyedInitial.id, { idempotencyKey: "fixture-existing-create-key" });
   await manager.prepareExistingInstagramDraft(
     keyedInitial.id,
     template,
@@ -2306,15 +2304,9 @@ test("enrola el mismo borrador en revisión IA con preview in-place, rights IA a
     expectedUpdatedAt: keyedRightsReady.updatedAt,
   });
   const keyedHash = createHash("sha256").update(keyedInitial.id).digest("hex").slice(0, 12);
-  assert.equal(
-    keyedAdmitted.idempotencyKey,
-    "weekly-news:2030-04-04:feed-review-" + keyedHash,
-  );
+  assert.equal(keyedAdmitted.idempotencyKey, "weekly-news:2030-04-04:feed-review-" + keyedHash);
   assert.equal(keyedAdmitted.creationIdempotencyKey, "fixture-existing-create-key");
-  assert.equal(
-    (await manager.store.findByIdempotencyKey("fixture-existing-create-key"))?.id,
-    keyedInitial.id,
-  );
+  assert.equal((await manager.store.findByIdempotencyKey("fixture-existing-create-key"))?.id, keyedInitial.id);
   assert.equal(
     (await manager.admitExistingDraftToEditorialReview({
       id: keyedInitial.id,
