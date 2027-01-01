@@ -5,7 +5,7 @@ import { schedulerRun } from "../application/ops.js";
 import { prepareInstagramEditorial } from "../application/instagram-editorial.js";
 import { argentinaParts, scheduleDueRecurringStories } from "../application/recurring-story-publisher.js";
 import { refreshInstagramLoginToken } from "../application/instagram-token-refresher.js";
-import { isEditorialJobDue } from "../application/editorial-scheduler.js";
+import { isEditorialJobDue, rejectedDailyEditorialFallback } from "../application/editorial-scheduler.js";
 import { dispatchPendingMcpEvents } from "../application/mcp-event-dispatcher.js";
 import { hasVerifiedDailyOriginalVisual } from "../application/content-manager.js";
 
@@ -298,6 +298,105 @@ const timer = setInterval(
               contentId: story.id,
               errorType: error instanceof Error ? error.name : "UnknownError",
             });
+          }
+        }
+
+        const reviewQueue = await manager.listDailyEditorialReviewQueue(100);
+        const feedFallback = rejectedDailyEditorialFallback(
+          reviewQueue,
+          dateKey,
+          "feed",
+          accepted.filter((item) => item.type !== "story").length,
+        );
+        if (feedFallback && aiNews && socialTemplates) {
+          const template = await socialTemplates.findBySlug("noticia-musical");
+          if (template?.outputType === "post" && template.status === "published") {
+            try {
+              const retrySlot = `review-${feedFallback.retryToken}` as const;
+              const runKey = `${dateKey}:feed-${retrySlot}`;
+              const priorRun = (await aiNews.weeklyAutomationStatus())?.find((run) => run.week === runKey);
+              if (priorRun?.status !== "completed") {
+                const result = await aiNews.runWeeklyDrafts(
+                  async (input) => {
+                    const post = await manager.prepareEditorialPressGraphic(
+                      template,
+                      {
+                        title: input.title,
+                        summary: input.summary,
+                        body: input.body,
+                        instagramCopy: input.instagramCopy,
+                        tags: input.tags,
+                        source: input.source,
+                        sourceLabel: input.sourceLabel,
+                        notes: `Alternativa diaria tras rechazo editorial. Estándares: revisión ${input.publicationStandardsRevision}.`,
+                        idempotencyKey: input.idempotencyKey,
+                        carouselSlides: input.carouselSlides,
+                      },
+                      input.photo,
+                      input.additionalPhotos,
+                    );
+                    return { id: post.id, title: post.title };
+                  },
+                  `editorial-news:${dateKey}:review-fallback:${feedFallback.retryToken}`,
+                  new Date(),
+                  recentEditorialContent,
+                  retrySlot,
+                );
+                log("info", "ai_news_feed_review_fallback", {
+                  correlationId: `editorial-news:${dateKey}:review-fallback:${feedFallback.retryToken}`,
+                  rejectedContentId: feedFallback.rejectedCandidateId,
+                  draftsCreated: result.drafts.length,
+                  outcome: "outcome" in result ? result.outcome : result.reason,
+                });
+              }
+            } catch (error) {
+              log("warn", "ai_news_feed_review_fallback_failed", {
+                correlationId: `editorial-news:${dateKey}:review-fallback:${feedFallback.retryToken}`,
+                rejectedContentId: feedFallback.rejectedCandidateId,
+                errorType: error instanceof Error ? error.name : "UnknownError",
+              });
+            }
+          }
+        }
+
+        const storyFallback = rejectedDailyEditorialFallback(
+          reviewQueue,
+          dateKey,
+          "story",
+          accepted.filter((item) => item.type === "story").length,
+        );
+        if (storyFallback && aiNews && socialTemplates) {
+          const template = await socialTemplates.findBySlug("noticia-musical-historia");
+          if (template?.outputType === "story" && template.status === "published") {
+            try {
+              const runKey = `${dateKey}:story:review-${storyFallback.retryToken}`;
+              const priorRun = (await aiNews.weeklyAutomationStatus())?.find((run) => run.week === runKey);
+              if (priorRun?.status !== "completed") {
+                const result = await aiNews.runDailyStoryDraft(
+                  async (input) => {
+                    const story = await manager.prepareEditorialStoryDraft(template, input);
+                    return { id: story.id, title: story.title };
+                  },
+                  `daily-news-story:${dateKey}:review-fallback`,
+                  new Date(),
+                  recentEditorialContent,
+                  1,
+                  2,
+                  storyFallback.retryToken,
+                );
+                log("info", "ai_news_story_review_fallback", {
+                  correlationId: `daily-news-story:${dateKey}:review-fallback:${storyFallback.retryToken}`,
+                  rejectedContentId: storyFallback.rejectedCandidateId,
+                  draftsCreated: result.drafts.length,
+                });
+              }
+            } catch (error) {
+              log("warn", "ai_news_story_review_fallback_failed", {
+                correlationId: `daily-news-story:${dateKey}:review-fallback:${storyFallback.retryToken}`,
+                rejectedContentId: storyFallback.rejectedCandidateId,
+                errorType: error instanceof Error ? error.name : "UnknownError",
+              });
+            }
           }
         }
       }

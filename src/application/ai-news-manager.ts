@@ -585,7 +585,7 @@ export class AiNewsManager {
     correlationId = "",
     now = new Date(),
     recentEditorialContent: () => Promise<EditorialHistory> = async () => [],
-    retrySlot?: "0915" | "1415",
+    retrySlot?: "0915" | "1415" | `review-${string}`,
   ) {
     const schedule = argentinaEditorialDate(now);
     // Generate at most one reviewed feed post per Buenos Aires calendar day.
@@ -785,6 +785,7 @@ export class AiNewsManager {
     recentEditorialContent: () => Promise<EditorialHistory> = async () => [],
     maxStories = 2,
     slotOffset = 0,
+    reviewFallbackToken?: string,
   ) {
     if (
       !this.store.beginWeeklyRun ||
@@ -796,7 +797,7 @@ export class AiNewsManager {
       throw new Error("La automatización de historias no tiene almacenamiento persistente completo");
     if (!process.env.GEMINI_API_KEY) throw new Error("Gemini no está configurado");
     const dateKey = argentinaEditorialDate(now).date;
-    const runKey = `${dateKey}:story`;
+    const runKey = reviewFallbackToken ? `${dateKey}:story:review-${reviewFallbackToken}` : `${dateKey}:story`;
     const weekday = argentinaEditorialDate(now).weekday;
     const weekStart = new Date(dateKey + "T12:00:00Z");
     weekStart.setUTCDate(weekStart.getUTCDate() - ((weekday + 6) % 7));

@@ -1584,6 +1584,69 @@ test("la revisión IA exige bandera, revisión vigente, decisión idempotente y 
   assert.equal(publications, 1);
 });
 
+test("acepta candidatos alternativos del scheduler sin confundir feed y story", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-editorial-review-fallback-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previousFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
+  process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
+  context.after(() => {
+    if (previousFlag === undefined) delete process.env.EDITORIAL_AI_REVIEW_ENABLED;
+    else process.env.EDITORIAL_AI_REVIEW_ENABLED = previousFlag;
+  });
+  let publications = 0;
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    {
+      publish: async () => {
+        publications += 1;
+        return { instagram: "fixture-story-slot-3" };
+      },
+    } as unknown as MetaPublisher,
+  );
+  const preview = {
+    channels: ["instagram" as const],
+    instagramCopy: "Una pieza alternativa verificable.",
+    socialTemplateId: "fixture-template",
+    socialTemplateVersion: 1,
+    socialRenderedAt: "2026-12-31T12:00:00.000Z",
+    assets: [{ id: "fixture-image", url: "https://afterstage.test/fixture.jpg", altText: "Foto pertinente." }],
+  };
+  const feed = await manager.create({
+    ...preview,
+    type: "carousel",
+    title: "Alternativa de feed de prueba",
+    idempotencyKey: `weekly-news:2026-12-31:feed-review-${"a".repeat(12)}`,
+  });
+  const story = await manager.create({
+    ...preview,
+    type: "story",
+    title: "Alternativa de historia de prueba",
+    idempotencyKey: "daily-news-story:2026-12-31:slot-3",
+  });
+  for (const [item, key] of [
+    [feed, "review:feed-fallback"],
+    [story, "review:story-fallback"],
+  ] as const) {
+    const revision = publicationRevisionFor(item);
+    assert.ok(revision);
+    await manager.reviewDailyEditorialCandidate({
+      id: item.id,
+      expectedRevision: revision,
+      decision: "accepted",
+      reason: "La pieza sintética cumple hechos, visual y formato.",
+      reviewerId: "synthetic-dot",
+      idempotencyKey: key,
+    });
+  }
+  const due = await manager.dailyEditorialReviewCandidates("2026-12-31");
+  assert.deepEqual(due.map((item) => item.id).sort(), [feed.id, story.id].sort());
+  const publishedStory = await manager.publishDailyEditorialStory(story.id, "2026-12-31");
+  assert.equal(publishedStory.status, "published");
+  assert.equal(publishedStory.remoteIds.instagram, "fixture-story-slot-3");
+  assert.equal(publications, 1);
+});
+
 test("recupera solo el error histórico sin resultado remoto, reinicia reintentos y vuelve a draft sin aprobar", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-legacy-story-recovery-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
