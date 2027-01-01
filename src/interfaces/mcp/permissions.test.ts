@@ -19,7 +19,6 @@ test("instagram:delete sigue el acceso web de admin y permiso explícito para ot
   }
 });
 
-
 test("consentimiento global deriva capacidades actuales por rol, permisos y catálogo", () => {
   const scope = ["capabilities:role-derived"];
   assert.equal(
@@ -45,12 +44,21 @@ test("consentimiento global deriva capacidades actuales por rol, permisos y cat�
     ),
     true,
   );
-  assert.equal(canUseTool({ roles: ["admin"], permissions: [] }, scope, "crear_nota", ["listar_notas"]), false);
+  assert.equal(
+    canUseTool({ roles: ["admin"], permissions: [] }, scope, "crear_nota", ["listar_notas"]),
+    false,
+  );
 
   toolScopes.future_role_derived_test_tool = ["notes:write"];
   try {
-    assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, scope, "future_role_derived_test_tool"), true);
-    assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "future_role_derived_test_tool"), false);
+    assert.equal(
+      canUseTool({ roles: ["editor"], permissions: [] }, scope, "future_role_derived_test_tool"),
+      true,
+    );
+    assert.equal(
+      canUseTool({ roles: ["auditor"], permissions: [] }, scope, "future_role_derived_test_tool"),
+      false,
+    );
   } finally {
     delete toolScopes.future_role_derived_test_tool;
   }
