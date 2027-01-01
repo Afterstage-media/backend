@@ -1920,6 +1920,28 @@ test("solo crea teaser story con carrusel diario confirmado por Meta y usa CTA d
   assert.match(teaser.body, /Carrusel completo en el perfil/i);
   assert.doesNotMatch(JSON.stringify(teaser.socialTemplateData), /sticker|https?:/i);
   assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-30"), undefined);
+
+  const reviewedLaneFeed = await manager.create({
+    type: "carousel",
+    title: "Festival revela artistas y venta",
+    summary: "La grilla incluye artistas de distintos géneros.",
+    body: "Publicación sintética para verificar el lane revisado.",
+    channels: ["instagram"],
+    idempotencyKey: "fixture-created-review-lane-feed",
+  });
+  await manager.store.update(reviewedLaneFeed.id, {
+    status: "published",
+    publishedAt: "2026-12-31T13:00:00.000Z",
+    remoteIds: { instagram: "fixture-reviewed-lane-meta-id" },
+    publishedMediaId: "fixture-reviewed-lane-meta-id",
+    editorialLaneKey: `weekly-news:2026-12-31:feed-review-${"a".repeat(12)}`,
+    socialSlides: [{ text: "Grilla" }, { text: "Venta" }] as any,
+  } as any);
+  const reviewedLaneTeaser = await manager.prepareDailyFeedTeaserStory(template, "2026-12-31");
+  assert.ok(reviewedLaneTeaser);
+  assert.equal(reviewedLaneTeaser.idempotencyKey, "daily-news-story:2026-12-31:teaser");
+  assert.match(reviewedLaneTeaser.body, /Carrusel completo en el perfil/i);
+  assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-31"), undefined);
 });
 
 test("la historia automática integra foto documental pertinente, crédito y procedencia en el arte publicado", async (context) => {
