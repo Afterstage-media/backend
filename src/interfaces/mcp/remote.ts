@@ -150,11 +150,10 @@ const authFromExtra = (extra: McpExtra, scope: McpScope, allowedRoles?: readonly
   const permissions = Array.isArray(authInfo.extra?.permissions)
     ? authInfo.extra.permissions.filter((permission): permission is Permission => typeof permission === "string")
     : [];
-  if (
-    (!scopes.includes(scope) && !scopes.includes("capabilities:role-derived")) ||
-    !canUseScope({ roles: roleValues, permissions }, scope) &&
-    !(scope === "agenda:read" && roles.includes("editor") && allowedRoles?.includes("editor"))
-  )
+  const roleAllowsScope =
+    canUseScope({ roles: roleValues, permissions }, scope) ||
+    (scope === "agenda:read" && roles.includes("editor") && allowedRoles?.includes("editor"));
+  if ((!scopes.includes(scope) && !scopes.includes("capabilities:role-derived")) || !roleAllowsScope)
     throw new Error(`Se requiere acceso vigente a ${scope}`);
   const userId = typeof authInfo.extra?.userId === "string" ? authInfo.extra.userId : "";
   if (!userId) throw new Error("La identidad del usuario no está disponible");
