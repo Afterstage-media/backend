@@ -5,7 +5,7 @@ import { issueAccessToken, userForWorkspace, type ActiveUser, type UserDirectory
 import { ContentManager } from "../../application/content-manager.js";
 import { PressManager } from "../../application/press-manager.js";
 import { MemoryMcpOAuthStore, McpOAuthProvider } from "./oauth.js";
-import { canUseTool } from "./policy.js";
+import { canUseTool, toolScopes } from "./policy.js";
 
 test("instagram:delete sigue el acceso web de admin y permiso explícito para otros roles", () => {
   const tools = ["eliminar_publicacion_instagram", "registrar_retiro_manual_instagram", "verificar_retiro_instagram"];
@@ -16,6 +16,30 @@ test("instagram:delete sigue el acceso web de admin y permiso explícito para ot
       canUseTool({ roles: ["social"], permissions: ["instagram:delete"] }, ["instagram:delete"], name),
       true,
     );
+  }
+});
+
+
+test("consentimiento global deriva capacidades actuales por rol, permisos y catálogo", () => {
+  const scope = ["capabilities:role-derived"];
+  assert.equal(canUseTool({ roles: ["admin"], permissions: [] }, scope, "eliminar_publicacion_instagram"), true);
+  assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, scope, "crear_nota"), true);
+  assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, scope, "eliminar_publicacion_instagram"), false);
+  assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "listar_notas"), true);
+  assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "crear_nota"), false);
+  assert.equal(canUseTool({ roles: ["social"], permissions: [] }, scope, "eliminar_publicacion_instagram"), false);
+  assert.equal(
+    canUseTool({ roles: ["social"], permissions: ["instagram:delete"] }, scope, "eliminar_publicacion_instagram"),
+    true,
+  );
+  assert.equal(canUseTool({ roles: ["admin"], permissions: [] }, scope, "crear_nota", ["listar_notas"]), false);
+
+  toolScopes.future_role_derived_test_tool = ["notes:write"];
+  try {
+    assert.equal(canUseTool({ roles: ["editor"], permissions: [] }, scope, "future_role_derived_test_tool"), true);
+    assert.equal(canUseTool({ roles: ["auditor"], permissions: [] }, scope, "future_role_derived_test_tool"), false);
+  } finally {
+    delete toolScopes.future_role_derived_test_tool;
   }
 });
 
