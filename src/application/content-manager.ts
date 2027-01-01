@@ -1764,8 +1764,8 @@ export class ContentManager {
         : `editorial-extra:${input.day}:feed-${hash}`;
     if (current.idempotencyKey === key) return current;
     const isEditorialLaneKey = (value: string | undefined) =>
-      /^weekly-news:\\d{4}-\\d{2}-\\d{2}:feed-review-[a-f0-9]{12}$/.test(value ?? "") ||
-      /^editorial-extra:\\d{4}-\\d{2}-\\d{2}:feed-[a-f0-9]{12}$/.test(value ?? "");
+      /^weekly-news:\d{4}-\d{2}-\d{2}:feed-review-[a-f0-9]{12}$/.test(value ?? "") ||
+      /^editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12}$/.test(value ?? "");
     if (isEditorialLaneKey(current.idempotencyKey)) throw new EditorialReviewError("conflict");
     if (current.updatedAt !== input.expectedUpdatedAt) throw new EditorialReviewError("stale_revision");
     if (
