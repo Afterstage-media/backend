@@ -148,7 +148,7 @@ const markPhotoRightsPending = (asset: ContentItem["assets"][number]) =>
     : asset;
 
 const isNativeEditorialKey = (value: string | undefined) =>
-  /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::(?:feed-(?:0900|0915|1415)|feed-review-[a-f0-9]{12}))?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
+  /^(?:weekly-news:\d{4}-\d{2}-\d{2}(?::[a-z0-9-]+)?|editorial-extra:\d{4}-\d{2}-\d{2}:feed-[a-f0-9]{12})$/.test(
     value ?? "",
   );
 
