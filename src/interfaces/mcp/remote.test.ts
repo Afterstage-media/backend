@@ -67,6 +67,7 @@ test("publica metadata OAuth y desafía una llamada MCP sin credenciales", async
       resource: "https://afterstage.test/mcp",
       authorization_servers: ["https://afterstage.test/"],
       scopes_supported: [
+        "capabilities:role-derived",
         "notes:read",
         "notes:write",
         "agenda:read",
