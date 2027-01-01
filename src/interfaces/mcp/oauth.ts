@@ -668,7 +668,7 @@ type McpOAuthOptions = {
 
 const scopeLabel = (scope: string) =>
   ({
-    "capabilities:role-derived": "Todas las capacidades que tu rol y permisos actuales autorizan; se actualiza con los cambios de rol",
+    "capabilities:role-derived": "Capacidades permitidas por tu rol y permisos actuales (dinámico)",
     "notes:read": "Leer notas",
     "notes:write": "Crear y modificar notas",
     "agenda:read": "Leer agenda y coberturas",
