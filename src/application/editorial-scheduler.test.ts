@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   isEditorialJobDue,
+  dailyStoryLimit,
+  dailyStoryWindowFor,
   rejectedDailyEditorialFallback,
   splitEditorialAutomationRuns,
 } from "./editorial-scheduler.js";
@@ -18,10 +20,21 @@ test("story job catches up after its 09:30 ART slot", () => {
   assert.equal(isEditorialJobDue(16, 17, 9, 30), true);
 });
 
+test("distributes story drafts across three ART windows and caps configuration at three", () => {
+  assert.equal(dailyStoryWindowFor(10, 14), undefined);
+  assert.deepEqual(dailyStoryWindowFor(10, 15), { key: "slot-1", index: 1 });
+  assert.deepEqual(dailyStoryWindowFor(15, 15), { key: "slot-2", index: 2 });
+  assert.deepEqual(dailyStoryWindowFor(20, 15), { key: "slot-3", index: 3 });
+  assert.equal(dailyStoryLimit("2"), 2);
+  assert.equal(dailyStoryLimit("3"), 3);
+  assert.equal(dailyStoryLimit("12"), 3);
+  assert.equal(dailyStoryLimit("invalid"), 3);
+});
+
 test("status keeps today's feed visible beside later story run", () => {
   const runs = splitEditorialAutomationRuns([
     {
-      week: "2026-12-11:story",
+      week: "2026-12-11:story:slot-2",
       status: "completed",
       completedAt: "story",
       notes: [{ id: "story", title: "Historia" }],
@@ -31,7 +44,7 @@ test("status keeps today's feed visible beside later story run", () => {
   ]);
   assert.equal(runs.feed?.week, "2026-12-11");
   assert.equal(runs.feed?.notes.length, 0);
-  assert.equal(runs.story?.week, "2026-12-11:story");
+  assert.equal(runs.story?.week, "2026-12-11:story:slot-2");
 });
 
 test("only requests one replacement after every current-day feed candidate was rejected", () => {
@@ -77,7 +90,7 @@ test("only requests one replacement after every current-day feed candidate was r
   );
 });
 
-test("offers a story reserve after rejection only while fewer than two stories are accepted", () => {
+test("offers a story reserve after rejection only while fewer than three stories are accepted", () => {
   const rejected = {
     id: "rejected-story",
     type: "story",
@@ -89,7 +102,11 @@ test("offers a story reserve after rejection only while fewer than two stories a
     rejectedCandidateId: "rejected-story",
     retryToken: "d".repeat(12),
   });
-  assert.equal(rejectedDailyEditorialFallback([rejected], "2026-12-31", "story", 2), undefined);
+  assert.deepEqual(rejectedDailyEditorialFallback([rejected], "2026-12-31", "story", 2), {
+    rejectedCandidateId: "rejected-story",
+    retryToken: "d".repeat(12),
+  });
+  assert.equal(rejectedDailyEditorialFallback([rejected], "2026-12-31", "story", 3), undefined);
   assert.equal(
     rejectedDailyEditorialFallback(
       [

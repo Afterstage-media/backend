@@ -783,9 +783,10 @@ export class AiNewsManager {
     correlationId = "",
     now = new Date(),
     recentEditorialContent: () => Promise<EditorialHistory> = async () => [],
-    maxStories = 2,
+    maxStories = 3,
     slotOffset = 0,
     reviewFallbackToken?: string,
+    runKeySuffix?: string,
   ) {
     if (
       !this.store.beginWeeklyRun ||
@@ -797,7 +798,9 @@ export class AiNewsManager {
       throw new Error("La automatización de historias no tiene almacenamiento persistente completo");
     if (!process.env.GEMINI_API_KEY) throw new Error("Gemini no está configurado");
     const dateKey = argentinaEditorialDate(now).date;
-    const runKey = reviewFallbackToken ? `${dateKey}:story:review-${reviewFallbackToken}` : `${dateKey}:story`;
+    const runKey = reviewFallbackToken
+      ? `${dateKey}:story:review-${reviewFallbackToken}`
+      : `${dateKey}:story${runKeySuffix ? `:${runKeySuffix}` : ""}`;
     const weekday = argentinaEditorialDate(now).weekday;
     const weekStart = new Date(dateKey + "T12:00:00Z");
     weekStart.setUTCDate(weekStart.getUTCDate() - ((weekday + 6) % 7));
@@ -811,7 +814,7 @@ export class AiNewsManager {
       const digest = await this.discoverWeekly(query, 7, 10, correlationId);
       const stories =
         digest.rankingMethod === "gemini"
-          ? chooseDailyEditorialStories(digest.stories, priorNotes).slice(0, Math.min(2, Math.max(0, maxStories)))
+          ? chooseDailyEditorialStories(digest.stories, priorNotes).slice(0, Math.min(3, Math.max(0, maxStories)))
           : [];
       const drafts: Array<{ id: string; title: string }> = [];
       let completedNotes: EditorialRunNote[] = [];

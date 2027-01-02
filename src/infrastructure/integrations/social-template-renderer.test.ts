@@ -182,14 +182,14 @@ test("renderiza noticia story con foto a sangre, canvas 9:16 y paleta oscura", a
   );
   let brandPixels = 0;
   let accentPixels = 0;
-  for (let y = 260; y < 405; y++) {
+  for (let y = 76; y < 160; y++) {
     for (let x = 70; x < 760; x++) {
       const offset = (y * info.width + x) * info.channels;
       if (data[offset]! > 210 && data[offset + 1]! > 205 && data[offset + 2]! > 195) brandPixels++;
       if (data[offset]! > 80 && data[offset + 1]! < 110 && data[offset + 2]! > 180) accentPixels++;
     }
   }
-  assert.ok(brandPixels > 250, "el wordmark de estilo queda legible dentro del margen superior seguro");
+  assert.ok(brandPixels > 250, "la marca queda legible en su banda superior segura");
   assert.ok(accentPixels > 100, "el acento violeta de marca aparece junto al wordmark");
   await assert.rejects(
     () =>

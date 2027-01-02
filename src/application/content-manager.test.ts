@@ -1978,7 +1978,7 @@ test("la cola de historias admite el segundo slot diario y lo publica una sola v
       }
     }),
   );
-  assert.equal(concurrentReviews.filter(Boolean).length, 1);
+  assert.equal(concurrentReviews.filter(Boolean).length, 2);
   assert.equal(publications, 1);
 });
 
@@ -2041,7 +2041,7 @@ test("solo crea teaser story con carrusel diario confirmado por Meta y usa CTA d
   assert.equal(await manager.prepareDailyFeedTeaserStory(template, "2026-12-31"), undefined);
 });
 
-test("las historias con clave de creación propia conviven con feed publicado y comparten solo el cupo máximo de dos stories", async (context) => {
+test("las historias con clave de creación propia conviven con feed publicado y comparten el cupo máximo de tres stories", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-story-with-published-feed-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const oldFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
@@ -2087,6 +2087,7 @@ test("las historias con clave de creación propia conviven con feed publicado y 
       { city: "Córdoba", artist: "Banda Prisma", detail: "presentará su nuevo disco en una fecha adicional" },
       { city: "Rosario", artist: "Luna Roja", detail: "confirmó un concierto propio para marzo" },
       { city: "Mendoza", artist: "Trío Sur", detail: "sumó una parada a su gira de otoño" },
+      { city: "Salta", artist: "Río Claro", detail: "anunció una fecha nueva para abril" },
     ].map(({ city, artist, detail }, index) =>
       manager.prepareEditorialStoryDraft(template, {
         title: `${artist} ${detail} en ${city}`,
@@ -2137,22 +2138,22 @@ test("las historias con clave de creación propia conviven con feed publicado y 
     }),
   );
   const acceptedStories = reviews.filter((story) => story !== undefined);
-  assert.equal(acceptedStories.length, 2);
+  assert.equal(acceptedStories.length, 3);
   assert.equal(publications, 0);
 
   const schedulerStories = (await manager.dailyEditorialReviewCandidates(day))
     .filter((story) => story.type === "story" && story.status !== "published")
-    .slice(0, 2);
-  assert.equal(schedulerStories.length, 2);
+    .slice(0, 3);
+  assert.equal(schedulerStories.length, 3);
   for (const story of schedulerStories) await manager.publishDailyEditorialStory(story.id, day);
-  assert.equal(publications, 2);
+  assert.equal(publications, 3);
   for (const story of schedulerStories) {
     const published = await manager.required(story.id);
     assert.equal(published.status, "published");
     assert.equal(published.remoteIds.instagram, `fixture-story-remote-${story.id}`);
   }
   await manager.publishDailyEditorialStory(schedulerStories[0]!.id, day);
-  assert.equal(publications, 2);
+  assert.equal(publications, 3);
 });
 
 test("la historia automática integra foto documental pertinente, crédito y procedencia en el arte publicado", async (context) => {

@@ -44,6 +44,7 @@ import { SocialTemplateRenderer } from "../infrastructure/integrations/social-te
 import { OpenverseClient } from "../infrastructure/integrations/openverse.js";
 import { publicationRevisionFor } from "../domain/content/publication-events.js";
 import { dailyEditorialStoryLaneFor, isNativeEditorialItem } from "./editorial-lanes.js";
+import { dailyStoryLimit } from "./editorial-scheduler.js";
 
 export class InstagramDailyQuotaError extends Error {
   constructor() {
@@ -477,7 +478,7 @@ export class ContentManager {
     const dailyStoryCount = items.filter(
       (item) => dailyEditorialStoryLaneFor(item) === `daily-news-story:${day}`,
     ).length;
-    if (dailyStoryCount >= 2) return;
+    if (dailyStoryCount >= dailyStoryLimit()) return;
     const feed = items.find(
       (item) =>
         ([`weekly-news:${day}`, `weekly-news:${day}:feed-0915`, `weekly-news:${day}:feed-1415`].includes(
@@ -2201,19 +2202,19 @@ export class ContentManager {
           this.hasAcceptedEditorialReview(item)
         );
       });
-      if (otherDailyStories.length >= 2) throw new EditorialReviewError("conflict");
+      if (otherDailyStories.length >= dailyStoryLimit()) throw new EditorialReviewError("conflict");
       const occupiedSlots = new Set(
         otherDailyStories
           .map((item) => {
-            const laneSlot = item.editorialLaneKey?.match(/:accepted-slot-([12])$/)?.[1];
-            const legacySlot = item.idempotencyKey?.match(/:slot-([12])$/)?.[1];
+            const laneSlot = item.editorialLaneKey?.match(/:accepted-slot-([1-3])$/)?.[1];
+            const legacySlot = item.idempotencyKey?.match(/:slot-([1-3])$/)?.[1];
             return laneSlot ?? legacySlot;
           })
           .filter((slot): slot is string => Boolean(slot)),
       );
-      const availableSlots = ["1", "2"].filter((slot) => !occupiedSlots.has(slot));
+      const availableSlots = ["1", "2", "3"].filter((slot) => !occupiedSlots.has(slot));
       dailyStoryLaneKeys = availableSlots
-        .slice(0, 2 - otherDailyStories.length)
+        .slice(0, dailyStoryLimit() - otherDailyStories.length)
         .map((slot) => `${storyDay}:accepted-slot-${slot}`);
       if (!dailyStoryLaneKeys.length) throw new EditorialReviewError("conflict");
     }

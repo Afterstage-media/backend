@@ -133,7 +133,7 @@ const oauthSecuritySchemes = (scope: McpScope) => [
 ];
 import type { Role, Permission } from "../http/security.js";
 import type { AiNewsManager } from "../../application/ai-news-manager.js";
-import { splitEditorialAutomationRuns } from "../../application/editorial-scheduler.js";
+import { dailyStoryLimit, splitEditorialAutomationRuns } from "../../application/editorial-scheduler.js";
 import { aiAnalysisSchema, sourceInputSchema } from "../../domain/ai-news/types.js";
 import type { MediaAssetService } from "../../infrastructure/integrations/media-storage.js";
 
@@ -952,7 +952,7 @@ export const createRemoteMcpServer = (
     {
       title: "Ver la pauta y el estado de la automatización editorial",
       description:
-        "Muestra la pauta y la última corrida. El feed diario se publica automáticamente con un original elegible; la historia queda como borrador.",
+        "Muestra la pauta y la última corrida. El feed diario se publica automáticamente con un original elegible; hasta tres historias editoriales quedan en borrador y se distribuyen en tres ventanas de ART.",
       inputSchema: {},
       _meta: { securitySchemes: oauthSecuritySchemes("notes:read") },
     },
@@ -961,15 +961,15 @@ export const createRemoteMcpServer = (
       if (!aiNews) aiNewsUnavailable();
       return textResult({
         enabled: true,
-        cadence: "1_feed_daily_plus_1_story_draft_daily",
+        cadence: "1_feed_daily_plus_up_to_3_story_drafts_daily",
         day: "daily",
         time: "09:00",
         feedDraftsPerDay: 1,
         feedDraftsPerWeek: 7,
         feedDays: ["daily"],
         feedTime: "09:00",
-        dailyStoryDrafts: 1,
-        storyTime: "09:30",
+        dailyStoryDrafts: dailyStoryLimit(),
+        storyTimes: ["10:15", "15:15", "20:15"],
         timeZone: "America/Argentina/Buenos_Aires",
         action: "publish_feed_and_create_story_draft",
         autoPublish: true,
