@@ -159,6 +159,97 @@ test("agrupa el mismo anuncio de Duki entre medios antes de enviar candidatos a 
   assert.equal(result.stories[0]?.items.length, 2);
 });
 
+test("mantiene hechos distintos aunque compartan pilar, artista, año y vocabulario musical", async (context) => {
+  const store = new MemoryNewsStore();
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const publishedAt = new Date().toUTCString();
+  let submitted: Array<{ title: string }> = [];
+  context.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
+      return new Response(`<rss><channel>
+      <item><title>Una banda anuncia disco nuevo para 2027</title><link>https://news.google.com/rss/articles/a</link><pubDate>${publishedAt}</pubDate><source>Medio Uno</source></item>
+      <item><title>Una banda confirma gira de verano para 2027</title><link>https://news.google.com/rss/articles/b</link><pubDate>${publishedAt}</pubDate><source>Medio Dos</source></item>
+    </channel></rss>`);
+    const slug = url.endsWith("/a") ? "a" : "b";
+    if (url === `https://news.google.com/rss/articles/${slug}`)
+      return new Response(null, { status: 302, headers: { location: `https://93.184.215.14/notas/${slug}` } });
+    if (url === `https://93.184.215.14/notas/${slug}`)
+      return verifiedPublisherPage(
+        slug === "a" ? "Una banda anuncia disco nuevo para 2027" : "Una banda confirma gira de verano para 2027",
+        slug === "a" ? "Medio Uno" : "Medio Dos",
+        url,
+        slug === "a"
+          ? "La banda anunció un álbum de estudio con diez canciones inéditas que se publicará el próximo verano en plataformas digitales."
+          : "La banda confirmó una gira con doce fechas por salas de varias ciudades que comenzará en febrero del año siguiente.",
+      );
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    submitted = JSON.parse(body.contents[0].parts[0].text).data;
+    // Deliberately malformed semantically: Gemini claims both unrelated indexes
+    // are one story. The consumer must split them before exposing the result.
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: '{"stories":[{"itemIndexes":[0,1],"relevanceScore":90,"reason":"Mismo pilar"}]}' }],
+            },
+          },
+        ],
+      }),
+    );
+  });
+  const result = await new AiNewsManager(store).discoverWeekly("música Argentina", 7, 10);
+  assert.equal(submitted.length, 2);
+  assert.equal(result.duplicateItemsGrouped, 0);
+  assert.equal(result.stories.length, 2);
+  assert.equal(result.stories[0]?.items.length, 1);
+  assert.equal(result.stories[1]?.items.length, 1);
+});
+
+test("una respuesta Gemini no válida usa candidatos atómicos y no inventa agrupaciones", async (context) => {
+  const store = new MemoryNewsStore();
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() =>
+    oldKey === undefined ? delete process.env.GEMINI_API_KEY : (process.env.GEMINI_API_KEY = oldKey),
+  );
+  const publishedAt = new Date().toUTCString();
+  context.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://news.google.com/rss/search"))
+      return new Response(
+        `<rss><channel><item><title>Un artista anuncia un estreno</title><link>https://news.google.com/rss/articles/x</link><pubDate>${publishedAt}</pubDate><source>Medio</source></item></channel></rss>`,
+      );
+    if (url === "https://news.google.com/rss/articles/x")
+      return new Response(null, { status: 302, headers: { location: "https://93.184.215.14/notas/x" } });
+    if (url === "https://93.184.215.14/notas/x")
+      return verifiedPublisherPage(
+        "Un artista anuncia un estreno",
+        "Medio",
+        url,
+        "El artista confirmó que publicará una canción inédita el viernes próximo en las principales plataformas digitales de música.",
+      );
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: { parts: [{ text: '{"stories":[{"itemIndexes":[99],"relevanceScore":"máxima","reason":""}]}' }] },
+          },
+        ],
+      }),
+    );
+  });
+  const result = await new AiNewsManager(store).discoverWeekly("música Argentina", 7, 10);
+  assert.equal(result.rankingMethod, "recency-fallback");
+  assert.equal(result.stories.length, 1);
+  assert.equal(result.stories[0]?.items.length, 1);
+});
+
 test("rechaza destinos locales antes de aceptar fuentes", async () => {
   const manager = new AiNewsManager(new MemoryNewsStore());
   await assert.rejects(
