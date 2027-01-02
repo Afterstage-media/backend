@@ -258,8 +258,9 @@ test("MCP programa un extra editorial una sola vez y conserva la pauta en audito
   );
   const concurrentA = await make("Agenda confirmada festival primavera");
   const concurrentB = await make("Guía de salas independiente semanal");
-  // Keep both candidates in the same ART day; +36h can straddle ART midnight.
-  const raceAt = new Date(Date.now() + 36 * 60 * 60 * 1000);
+  // Pick a later ART day than the first extra, preserving wall-clock spacing;
+  // +36h from now can straddle ART midnight and let both candidates through.
+  const raceAt = new Date(Date.parse(scheduledAt) + 24 * 60 * 60 * 1000);
   const [raceOne, raceTwo] = await Promise.all([
     client.callTool({
       name: "programar_extra_editorial_instagram",
