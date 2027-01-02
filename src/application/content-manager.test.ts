@@ -2,7 +2,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import {
@@ -1219,6 +1219,61 @@ test("noticias e historias editoriales generan JPEG reales en borrador, sin publ
   }
 });
 
+test("crear pieza de story usa composición editorial idempotente para retrato, banda y foto horizontal", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "afterstage-story-entrypoint-parity-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new ContentManager(
+    new ContentStore(directory),
+    {} as AiWriter,
+    { publish: async () => assert.fail("La creación de un fixture no debe publicar") } as unknown as MetaPublisher,
+    new MediaAssetStore(directory, "https://afterstage.test"),
+  );
+  const templates = new MemorySocialTemplateStore();
+  await templates.init();
+  const template = await templates.findBySlug("noticia-musical-historia");
+  assert.ok(template);
+  const fixtures = [
+    { name: "retrato", width: 640, height: 1200, color: "#c83452" },
+    { name: "banda", width: 960, height: 640, color: "#276c9a" },
+    { name: "horizontal", width: 1280, height: 720, color: "#4b843c" },
+  ];
+  for (const fixture of fixtures) {
+    const bytes = await sharp({
+      create: { width: fixture.width, height: fixture.height, channels: 3, background: fixture.color },
+    })
+      .jpeg()
+      .toBuffer();
+    const input = {
+      type: "story",
+      templateId: template.id,
+      title: `Novedad musical ${fixture.name}`,
+      instagramCopy: `Copy de prueba ${fixture.name}`,
+      slides: [
+        {
+          image: {
+            base64: bytes.toString("base64"),
+            mimeType: "image/jpeg",
+            altText: `Fixture ${fixture.name}`,
+            credit: "Crédito sintético",
+          },
+          text: "La banda anunció una fecha nueva para su gira.",
+        },
+      ],
+      source: "Revista Musical",
+      photographer: "Crédito sintético",
+    };
+    const created = await manager.createInstagramSocialPublication(input, `fixture-${fixture.name}`, template);
+    const retry = await manager.createInstagramSocialPublication(input, `fixture-${fixture.name}`, template);
+    assert.equal(created.id, retry.id);
+    assert.equal(created.status, "draft");
+    assert.equal(created.type, "story");
+    const metadata = await sharp(await readFile(path.join(directory, created.assets[0]!.localPath))).metadata();
+    assert.equal(metadata.width, 1080);
+    assert.equal(metadata.height, 1920);
+    assert.match(created.assets[0]!.altText, new RegExp(fixture.name));
+  }
+});
+
 test("el feed editorial con foto produce carrusel JPEG ordenado y conserva derechos y ALT", async (context) => {
   const previousReviewFlag = process.env.EDITORIAL_AI_REVIEW_ENABLED;
   process.env.EDITORIAL_AI_REVIEW_ENABLED = "true";
@@ -2178,25 +2233,19 @@ test("la historia automática integra foto documental pertinente, crédito y pro
     documentaryPhotograph: true,
     review: { status: "pending" as const },
   };
-  let rendererSawDocumentedPhoto = false;
+  let rendererSawPhotoCredit = false;
   const manager = new ContentManager(
     new ContentStore(directory),
     {} as AiWriter,
     { publish: async () => assert.fail("No debe publicar en esta prueba") } as unknown as MetaPublisher,
     new MediaAssetStore(directory, "https://afterstage.test"),
-    undefined,
-    undefined,
     {
-      render: async (
-        _template: unknown,
-        item: { assets: Array<{ photoRights?: { sourceUrl?: string } }>; title: string },
-      ) => {
-        rendererSawDocumentedPhoto = item.assets.some(
-          (asset) => asset.photoRights?.sourceUrl === visualRights.sourceUrl,
-        );
-        return [{ buffer: photo, altText: item.title, credit: "Foto de prensa de prueba" }];
+      render: async (_template: unknown, title: string, slides: Array<{ image: { credit: string } }>) => {
+        rendererSawPhotoCredit = slides[0]?.image.credit === "Foto de prensa de prueba";
+        return [{ buffer: photo, altText: title, credit: slides[0]?.image.credit ?? "" }];
       },
     } as any,
+    undefined,
   );
   const templates = new MemorySocialTemplateStore();
   await templates.init();
@@ -2222,7 +2271,7 @@ test("la historia automática integra foto documental pertinente, crédito y pro
     },
     editorialMetadata: { pillar: "cobertura", topic: "grilla del festival", dayType: "normal" },
   });
-  assert.equal(rendererSawDocumentedPhoto, true);
+  assert.equal(rendererSawPhotoCredit, true);
   assert.equal(story.assets[0]?.photoRights?.sourceUrl, visualRights.sourceUrl);
   assert.equal(story.assets[0]?.credit, "Foto de prensa de prueba");
   assert.equal(story.editorialMetadata?.pillar, "cobertura");

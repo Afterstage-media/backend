@@ -82,6 +82,7 @@ export class InstagramCarouselRenderer {
     template: SocialTemplate,
     title: string,
     slides: CarouselSlideInput[],
+    storyMetadata?: { source: string; photographer: string },
   ): Promise<RenderedCarouselImage[]> {
     if (!["carousel", "post", "story"].includes(template.outputType) || !template.channels.includes("instagram")) {
       throw new Error("Elegí una plantilla publicada para Instagram");
@@ -124,7 +125,45 @@ export class InstagramCarouselRenderer {
       let content = "";
       let decoration = "";
 
-      if (visual.layout === "photo-overlay") {
+      if (template.outputType === "story" && visual.layout === "photo-overlay") {
+        const photoWidth = Math.round(width * 0.72);
+        const photoHeight = Math.round(height * 0.48);
+        const photo = await source
+          .resize(photoWidth, photoHeight, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 90 })
+          .toBuffer({ resolveWithObject: true });
+        const photoX = Math.round((width - photo.info.width) / 2);
+        const photoY = Math.round(height * 0.27 + (photoHeight - photo.info.height) / 2);
+        const sourceLine = storyMetadata?.source.trim() ?? "";
+        const creditLine = storyMetadata?.photographer.trim() || slide.image.credit.trim();
+        const titleLines = svgLines(
+          title,
+          x,
+          Math.round(height * 0.22),
+          Math.round(width * 0.07),
+          Math.round(width * 0.078),
+          paper,
+          Math.max(12, Math.round(width * 0.11)),
+          2,
+          700,
+          displayFont,
+        );
+        const bodyLines = svgLines(
+          slide.text,
+          x,
+          Math.round(height * 0.82),
+          Math.round(width * 0.027),
+          Math.round(width * 0.033),
+          paper,
+          Math.max(24, Math.round(width * 0.054)),
+          2,
+          500,
+          bodyFont,
+        );
+        imageLayer = `<rect width="${width}" height="${height}" fill="${ink}"/><image href="data:image/jpeg;base64,${photo.data.toString("base64")}" x="${photoX}" y="${photoY}" width="${photo.info.width}" height="${photo.info.height}"/>`;
+        decoration = `<path d="M${x} ${Math.round(height * 0.11)}h${Math.round(110 * scale)}" stroke="${accent}" stroke-width="${Math.round(9 * scale)}"/><text x="${x}" y="${Math.round(height * 0.15)}" font-family="${bodyFont}" font-size="${Math.round(23 * scale)}" font-weight="700" letter-spacing="3" fill="${accent}">${xml(visual.coverEyebrow)}</text>`;
+        content = `${titleLines}${bodyLines}<text x="${x}" y="${Math.round(height * 0.91)}" font-family="${bodyFont}" font-size="${Math.round(18 * scale)}" fill="${paper}" opacity="0.82">${xml(sourceLine ? `FUENTE · ${sourceLine}` : "")}</text><text x="${x}" y="${Math.round(height * 0.935)}" font-family="${bodyFont}" font-size="${Math.round(15 * scale)}" fill="${paper}" opacity="0.72">${xml(creditLine ? `FOTO · ${creditLine}` : "")}</text><text x="${x}" y="${Math.round(height * 0.975)}" font-family="${displayFont}" font-size="${Math.round(24 * scale)}" font-weight="700" letter-spacing="2" fill="${paper}">AFTERSTAGE</text>`;
+      } else if (visual.layout === "photo-overlay") {
         const background = await source
           .resize(width, height, { fit: "cover", position: "attention" })
           .jpeg({ quality: 88 })

@@ -450,7 +450,28 @@ export class ContentManager {
       if (!withPhoto) throw new Error("No se pudo guardar la foto de la historia");
       renderDraft = withPhoto;
     }
-    const rendered = await this.templateRenderer.render(template, renderDraft, data);
+    const sourceAsset = renderDraft.assets[0];
+    const photoMetadata = input.photo ? await sharp(input.photo.buffer).metadata() : undefined;
+    const photoMimeType: CarouselImageInput["mimeType"] =
+      photoMetadata?.format === "png" ? "image/png" : photoMetadata?.format === "webp" ? "image/webp" : "image/jpeg";
+    const sourceImage = input.photo
+      ? {
+          base64: input.photo.buffer.toString("base64"),
+          mimeType: photoMimeType,
+          filename: path.basename(input.photo.imageUrl),
+          altText: input.photo.altText,
+          credit: input.photo.credit,
+        }
+      : sourceAsset &&
+          (process.env.MEDIA_PUBLIC_BASE_URL || process.env.PUBLIC_MEDIA_BASE_URL || process.env.PUBLIC_BASE_URL)
+        ? await this.readCarouselSource(sourceAsset)
+        : undefined;
+    const rendered = sourceImage
+      ? await this.carouselRenderer.render(template, input.headline, [{ text: input.body, image: sourceImage }], {
+          source: input.sourceLabel,
+          photographer: sourceAsset?.credit ?? input.photo?.credit ?? "",
+        })
+      : await this.templateRenderer.render(template, renderDraft, data);
     const jpegRendered = await Promise.all(
       rendered.map(async (image) => ({
         ...image,
@@ -1067,7 +1088,13 @@ export class ContentManager {
     const existing = await this.store.findByIdempotencyKey(idempotencyKey);
     if (existing) return existing;
 
-    const rendered = await this.carouselRenderer.render(template, parsed.title, parsed.slides);
+    const rendered =
+      parsed.type === "story"
+        ? await this.carouselRenderer.render(template, parsed.title, parsed.slides, {
+            source: parsed.source,
+            photographer: parsed.photographer,
+          })
+        : await this.carouselRenderer.render(template, parsed.title, parsed.slides);
     const shell = await this.store.create(
       contentInputSchema.parse({
         type: parsed.type,
@@ -1145,7 +1172,13 @@ export class ContentManager {
         return { text: slide.text, image: await this.readCarouselSource(source) };
       }),
     );
-    const rendered = await this.carouselRenderer.render(template, parsed.title, slides);
+    const rendered =
+      parsed.type === "story"
+        ? await this.carouselRenderer.render(template, parsed.title, slides, {
+            source: parsed.source,
+            photographer: parsed.photographer,
+          })
+        : await this.carouselRenderer.render(template, parsed.title, slides);
     const oldAssets = item.assets;
     const oldSources = oldSlides.map((slide) => slide.source);
     let assets: ContentItem["assets"] = [];
