@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/bootstrap/server.js",
     "test:media-s3-e2e": "tsx scripts/media-s3-minio-e2e.ts",
+    "preview:stories": "tsx scripts/render-story-layout-fixtures.ts",
     "users:upsert": "node scripts/upsert-user.mjs",
     "test": "node --test --import tsx 'src/**/*.test.ts'",
     "format": "prettier --write src",

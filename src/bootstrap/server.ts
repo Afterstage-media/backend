@@ -5,7 +5,13 @@ import { schedulerRun } from "../application/ops.js";
 import { prepareInstagramEditorial } from "../application/instagram-editorial.js";
 import { argentinaParts, scheduleDueRecurringStories } from "../application/recurring-story-publisher.js";
 import { refreshInstagramLoginToken } from "../application/instagram-token-refresher.js";
-import { isEditorialJobDue, rejectedDailyEditorialFallback } from "../application/editorial-scheduler.js";
+import {
+  dailyStoryLimit,
+  dailyStoryWindowFor,
+  isEditorialJobDue,
+  rejectedDailyEditorialFallback,
+} from "../application/editorial-scheduler.js";
+import { dailyEditorialStoryLaneFor } from "../application/editorial-lanes.js";
 import { dispatchPendingMcpEvents } from "../application/mcp-event-dispatcher.js";
 import { hasVerifiedDailyOriginalVisual } from "../application/content-manager.js";
 
@@ -58,7 +64,7 @@ const interval = Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000);
 const completedFeedSlots = new Set<string>();
 let weeklyNewsAttemptsDate = "";
 let weeklyNewsAttempts = 0;
-let dailyNewsStoryCheckDate = "";
+const completedStoryWindows = new Set<string>();
 let editorialDay = "";
 let metricsHour = "";
 const mcpEventScanState: { cursor?: string } = {};
@@ -283,7 +289,7 @@ const timer = setInterval(
         }
         for (const story of accepted
           .filter((item) => item.type === "story" && item.status !== "published")
-          .slice(0, 2)) {
+          .slice(0, dailyStoryLimit())) {
           try {
             const published = await manager.publishDailyEditorialStory(story.id, dateKey);
             if (published.status === "published" && published.remoteIds.instagram)
@@ -403,44 +409,6 @@ const timer = setInterval(
       if (
         aiNews &&
         socialTemplates &&
-        isEditorialJobDue(argentinaNow.getHours(), argentinaNow.getMinutes(), 9, 30) &&
-        dailyNewsStoryCheckDate !== dateKey
-      ) {
-        const template = await socialTemplates.findBySlug("noticia-musical-historia");
-        if (!template || template.outputType !== "story" || template.status !== "published") {
-          log("warn", "ai_news_story_template_unavailable", { correlationId: `daily-news-story:${dateKey}` });
-        } else {
-          const teaser = await manager.prepareDailyFeedTeaserStory(template, dateKey);
-          if (teaser)
-            log("info", "ai_news_daily_feed_teaser_draft_created", {
-              correlationId: teaser.idempotencyKey ?? `daily-news-story:${dateKey}:teaser`,
-              contentId: teaser.id,
-              status: teaser.status,
-            });
-          const result = await aiNews.runDailyStoryDraft(
-            async (input) => {
-              const story = await manager.prepareEditorialStoryDraft(template, input);
-              return { id: story.id, title: story.title };
-            },
-            `daily-news-story:${dateKey}`,
-            new Date(),
-            recentEditorialContent,
-            teaser ? 1 : 2,
-            teaser ? 1 : 0,
-          );
-          if (result.ran)
-            log("info", "ai_news_daily_story_draft_created", {
-              correlationId: `daily-news-story:${dateKey}`,
-              day: result.day,
-              count: result.drafts.length,
-              timeZone: "America/Argentina/Buenos_Aires",
-            });
-        }
-        dailyNewsStoryCheckDate = dateKey;
-      }
-      if (
-        aiNews &&
-        socialTemplates &&
         (argentinaNow.getHours() > 9 || (argentinaNow.getHours() === 9 && argentinaNow.getMinutes() >= 30))
       ) {
         const template = await socialTemplates.findBySlug("noticia-musical-historia");
@@ -452,6 +420,46 @@ const timer = setInterval(
               contentId: teaser.id,
               status: teaser.status,
             });
+        }
+      }
+      const storyWindow = dailyStoryWindowFor(argentinaNow.getHours(), argentinaNow.getMinutes());
+      const storyWindowRunId = storyWindow ? `${dateKey}:${storyWindow.key}` : "";
+      if (aiNews && socialTemplates && storyWindow && !completedStoryWindows.has(storyWindowRunId)) {
+        completedStoryWindows.add(storyWindowRunId);
+        const template = await socialTemplates.findBySlug("noticia-musical-historia");
+        if (template?.outputType === "story" && template.status === "published") {
+          const currentCount = (await manager.store.list()).filter(
+            (item) => dailyEditorialStoryLaneFor(item) === `daily-news-story:${dateKey}`,
+          ).length;
+          if (currentCount < dailyStoryLimit()) {
+            try {
+              const result = await aiNews.runDailyStoryDraft(
+                async (input) => {
+                  const story = await manager.prepareEditorialStoryDraft(template, input);
+                  return { id: story.id, title: story.title };
+                },
+                `daily-news-story:${dateKey}:${storyWindow.key}`,
+                new Date(),
+                recentEditorialContent,
+                1,
+                currentCount,
+                undefined,
+                storyWindow.key,
+              );
+              if (result.ran)
+                log("info", "ai_news_daily_story_draft_created", {
+                  correlationId: `daily-news-story:${dateKey}:${storyWindow.key}`,
+                  day: result.day,
+                  count: result.drafts.length,
+                  timeZone: "America/Argentina/Buenos_Aires",
+                });
+            } catch (error) {
+              log("warn", "ai_news_daily_story_window_failed", {
+                correlationId: `daily-news-story:${dateKey}:${storyWindow.key}`,
+                errorType: error instanceof Error ? error.name : "UnknownError",
+              });
+            }
+          }
         }
       }
       if (socialSeries && socialTemplates) {
